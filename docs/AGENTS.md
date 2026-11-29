@@ -230,11 +230,13 @@ The panel checks `GET /apk-vm/version` (npm registry, one-hour cache, 8 s
 timeout) and shows an update banner when a newer release exists. `GET
 /apk-vm/settings` returns the editable plugin settings; `POST /apk-vm/settings`
 accepts a `{ patch: { key: value } }` body, validates it (booleans, numbers
-with min/max, enums) and writes through the DSH config editor, which restarts
-the plugin. Saving needs a profile that can edit plugin configuration; if
-`configEditor` is unavailable the response explains that the values are
-read-only. The panel page also links to the plugin page in the DSH plugin
-manager.
+with min/max, enums) and persists it in `<dataDir>/.apk-vm/plugin-settings.json`.
+Hot keys (autoStart, autoReinstall, frameFps, memoryGuard, maxInstances,
+sharedResident, sharedSuspendAfterMs, sharedStopAfterMs, lockEnforcement,
+lockControl) are applied in place; the remaining keys are reported in
+`pendingRestart`. The response is `{ saved, applied, pendingRestart,
+restartRequired, settings }`. The panel page also links to the plugin page in
+the DSH plugin manager.
 
 ## Suggested agent instructions
 

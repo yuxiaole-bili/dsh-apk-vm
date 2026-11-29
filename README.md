@@ -1544,15 +1544,23 @@ Most runtime settings can also be edited from that plugin page (the
 `autoStart`, `prewarm`, `frameFps`, `autoSetup`, `autoReinstall`,
 `memoryGuard`, `maxInstances`, `sharedResident`, `sharedSuspendAfterMs`,
 `sharedStopAfterMs`, `armTranslation`, `lockEnforcement` and
-`lockControl`. Saving writes through the DSH config editor and restarts the
-plugin; the VM keeps running and the panel reconnects automatically. If the
-profile cannot edit plugin configuration, the page says so and the values stay
-read-only.
+`lockControl`. Updates are stored in `<dataDir>/.apk-vm/plugin-settings.json`
+and survive plugin reloads; the row config in `cordis.patch.yml` still acts as
+the default for keys the overlay does not set.
+
+Settings marked **instant** (the operations settings: `autoStart`,
+`autoReinstall`, `frameFps`, `memoryGuard`, `maxInstances`,
+`sharedResident`, `sharedSuspendAfterMs`, `sharedStopAfterMs`,
+`lockEnforcement`, `lockControl`) apply immediately without restarting the
+plugin or the VM. The remaining keys are persisted and apply after the next
+plugin reload. The settings page shows an "instant" / "after reload" tag per
+row and reports how many values were applied immediately after saving.
 
 Endpoints used by the panel: `GET /apk-vm/version` (npm registry lookup with a
 one-hour cache) and `GET /apk-vm/settings` / `POST /apk-vm/settings`
 (current values and validation; unknown keys or out-of-range values are
-rejected).
+rejected). `POST` returns `{ saved, applied, pendingRestart,
+restartRequired, settings }`.
 
 ## Security
 

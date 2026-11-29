@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.14.2 — 2026-11-29
+
+### Added
+
+- In-place plugin settings: the settings page now persists values in
+  `<dataDir>/.apk-vm/plugin-settings.json` instead of restarting the plugin
+  through the DSH config editor.
+- Hot settings: autoStart, autoReinstall, frameFps, memoryGuard,
+  maxInstances, sharedResident, sharedSuspendAfterMs, sharedStopAfterMs,
+  lockEnforcement and lockControl apply immediately, without restarting the
+  plugin or the Android VM. The response reports `applied` /
+  `pendingRestart` and the page tags each row `instant` or `after reload`.
+
+### Changed
+
+- The settings page no longer needs `configEditor` and no longer triggers a
+  plugin reload for the hot keys; the remaining keys are stored and applied on
+  the next reload.
+
 ## 0.14.1 — 2026-11-22
 
 ### Added

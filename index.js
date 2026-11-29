@@ -25,6 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { AndroidVm } from './lib/android.js';
 import { InstanceManager } from './lib/instances.js';
 import { defaultInstanceNamesPath } from './lib/instance-names.js';
+import { loadPluginSettings, mergePluginSettings, pluginSettingsPath, savePluginSettings } from './lib/plugin-settings.js';
 import { OWNER_SCOPE, VmLeaseConflict, normalizeScope } from './lib/vm-ownership.js';
 import { TAKEOVER_HEADER, checkOwnerAccess, ownerFromHttp, takeoverFromHttp } from './lib/http-owner.js';
 import { ScrcpySession, annexbToAvcc, CONTROL_MESSAGE_TYPE } from './lib/scrcpy.js';
@@ -430,13 +431,25 @@ const PLUGIN_SETTING_SPECS = [
   { key: 'lockControl', type: 'select', default: 'all', options: ['all', 'user'], group: 'ownership' },
 ];
 
-function pluginSettingsEditable() {
-  return Boolean(mountedHostContext && mountedHostContext.get && mountedHostContext.get('configEditor') && mountedHostContext.fiber && mountedHostContext.fiber.entry);
-}
+// Settings that can be applied to the running plugin without reloading it.
+// Everything else is persisted to `<dataDir>/.apk-vm/plugin-settings.json` and
+// takes effect the next time the plugin is (re)loaded; the settings page shows
+// that distinction so the VM is never restarted just to flip one switch.
+const HOT_SETTING_KEYS = Object.freeze([
+  'autoStart',
+  'autoReinstall',
+  'frameFps',
+  'memoryGuard',
+  'maxInstances',
+  'sharedResident',
+  'sharedSuspendAfterMs',
+  'sharedStopAfterMs',
+  'lockEnforcement',
+  'lockControl',
+]);
 
 function collectPluginSettings() {
   const current = activePluginConfig && typeof activePluginConfig === 'object' ? activePluginConfig : {};
-  const editable = pluginSettingsEditable();
   const settings = PLUGIN_SETTING_SPECS.map((spec) => {
     const raw = Object.prototype.hasOwnProperty.call(current, spec.key) ? current[spec.key] : spec.default;
     return {
@@ -448,6 +461,7 @@ function collectPluginSettings() {
       min: spec.min,
       max: spec.max,
       options: spec.options || null,
+      hot: HOT_SETTING_KEYS.indexOf(spec.key) !== -1,
     };
   });
   const applied = {};
@@ -456,10 +470,11 @@ function collectPluginSettings() {
     ok: true,
     version: PLUGIN_PACKAGE_VERSION,
     profile: 'desktop',
-    source: 'plugin config (cordis.patch.yml)',
+    source: 'plugin state (.apk-vm/plugin-settings.json) + row config',
     restartRequired: false,
-    editable,
-    reason: editable ? null : 'The plugin configuration is not editable in this profile (no config editor is available).',
+    editable: true,
+    reason: null,
+    hotKeys: [...HOT_SETTING_KEYS],
     settings,
     applied,
   };
@@ -490,14 +505,13 @@ function validatePluginSettingsPatch(patch) {
   return clean;
 }
 
-async function applyPluginSettingsPatch(patch) {
-  const clean = validatePluginSettingsPatch(patch);
-  if (!pluginSettingsEditable()) throw new Error('configuration is not editable in this profile; edit the plugin row in cordis.patch.yml and reload the plugin instead');
-  const entry = mountedHostContext.fiber.entry;
-  const editor = mountedHostContext.get('configEditor');
-  await editor.edit(entry, (current) => ({ ...(current && typeof current === 'object' ? current : {}), ...clean }));
-  activePluginConfig = { ...(activePluginConfig && typeof activePluginConfig === 'object' ? activePluginConfig : {}), ...clean };
-  return { saved: Object.keys(clean), restartRequired: true };
+function hotSettingKeysFor(patch) {
+  const hot = [];
+  const pendingRestart = [];
+  for (const key of Object.keys(patch || {})) {
+    (HOT_SETTING_KEYS.indexOf(key) === -1 ? pendingRestart : hot).push(key);
+  }
+  return { hot, pendingRestart };
 }
 
 /**
@@ -512,6 +526,19 @@ export function apply(ctx, config = {}) {
   // Media settings must be known before the default AndroidVm is constructed:
   // camera/mic flags are part of the emulator launch argv.
   const dataRoot = resolveRoots(ctx, cfg.roots)[0] || process.cwd();
+  // The settings page writes `<dataDir>/.apk-vm/plugin-settings.json`. Merge the
+  // persisted overrides over the row config *before* anything is constructed so
+  // a saved setting survives a plugin reload without editing cordis.patch.yml.
+  const pluginSettingsFile = pluginSettingsPath(dataRoot);
+  const storedPluginSettings = loadPluginSettings(pluginSettingsFile);
+  {
+    const knownSettings = new Set(PLUGIN_SETTING_SPECS.map((spec) => spec.key));
+    const overrides = {};
+    for (const [key, value] of Object.entries(storedPluginSettings.values || {})) {
+      if (knownSettings.has(key)) overrides[key] = value;
+    }
+    Object.assign(cfg, mergePluginSettings(cfg, overrides));
+  }
   const mediaSettings = loadMediaSettings(dataRoot, cfg);
   const initialMedia = mediaLaunchOptions(mediaSettings);
   // Lite mode is applied to the default VM as well: GPU + frame rate are part
@@ -524,10 +551,10 @@ export function apply(ctx, config = {}) {
   // other client), 'agents' (other agents are blocked but the local panel can
   // still operate), 'off' (locks are advisory and never block). control: 'all'
   // (agents or the panel may lock/unlock) or 'user' (panel/user only).
-  const lockEnforcement = cfg.lockEnforcement === 'agents' || cfg.lockEnforcement === 'off'
+  let lockEnforcement = cfg.lockEnforcement === 'agents' || cfg.lockEnforcement === 'off'
     ? cfg.lockEnforcement
     : 'all';
-  const lockControl = cfg.lockControl === 'user' ? 'user' : 'all';
+  let lockControl = cfg.lockControl === 'user' ? 'user' : 'all';
   // ARM translation: the Google APIs image ships Google's libndk_translation
   // native bridge plus the arm64-v8a ABI, so arm64-only APKs install and run
   // without bundling any proprietary blob.
@@ -640,8 +667,60 @@ export function apply(ctx, config = {}) {
   let provisionAutoStarted = false;
   const frame = { buffer: null, at: 0, inFlight: null, receivedAt: [] };
   const screen = { value: null, at: 0 };
-  const preferAutoStart = cfg.autoStart !== false;
+  let preferAutoStart = cfg.autoStart !== false;
   let streamFps = Number.isFinite(Number(presetFrameFps || cfg.frameFps)) ? Math.min(10, Math.max(1, Math.round(Number(presetFrameFps || cfg.frameFps)))) : 2;
+  // Applies the hot subset of the settings page to the running plugin (no
+  // reload, no VM restart). The route handler below calls this after persisting
+  // the overlay; every other key is only persisted and applies on next reload.
+  function applyPluginRuntimeSettings(patch) {
+    const applied = [];
+    const pendingRestart = [];
+    for (const [key, value] of Object.entries(patch || {})) {
+      if (key === 'lockEnforcement') {
+        lockEnforcement = value === 'agents' || value === 'off' ? value : 'all';
+        cfg.lockEnforcement = lockEnforcement;
+        applied.push(key);
+      } else if (key === 'lockControl') {
+        lockControl = value === 'user' ? 'user' : 'all';
+        cfg.lockControl = lockControl;
+        applied.push(key);
+      } else if (key === 'autoStart') {
+        preferAutoStart = value !== false;
+        cfg.autoStart = value !== false;
+        applied.push(key);
+      } else if (key === 'frameFps') {
+        streamFps = Math.min(10, Math.max(1, Math.round(Number(presetFrameFps || value) || 2)));
+        cfg.frameFps = value;
+        applied.push(key);
+      } else if (key === 'autoReinstall') {
+        cfg.autoReinstall = value;
+        applied.push(key);
+      } else if (key === 'sharedResident' || key === 'sharedSuspendAfterMs' || key === 'sharedStopAfterMs') {
+        cfg[key] = value;
+        applied.push(key);
+      } else if (key === 'memoryGuard' || key === 'maxInstances') {
+        cfg[key] = value;
+        applied.push(key);
+      } else {
+        cfg[key] = value;
+        pendingRestart.push(key);
+      }
+    }
+    if (instanceManager && typeof instanceManager.applySharedPolicy === 'function') {
+      instanceManager.applySharedPolicy({
+        sharedResident: cfg.sharedResident !== false,
+        sharedSuspendAfterMs: cfg.sharedSuspendAfterMs,
+        sharedStopAfterMs: cfg.sharedStopAfterMs,
+      });
+    }
+    if (instanceManager && typeof instanceManager.applyRuntimeLimits === 'function') {
+      instanceManager.applyRuntimeLimits({
+        memoryGuard: cfg.memoryGuard !== false,
+        maxInstances: cfg.maxInstances,
+      });
+    }
+    return { applied, pendingRestart };
+  }
 
   function measuredFrameFps() {
     const now = Date.now();
@@ -2870,8 +2949,22 @@ export function apply(ctx, config = {}) {
       try {
         const body = await readJsonBody(req);
         const patch = body && typeof body === 'object' && body.patch && typeof body.patch === 'object' ? body.patch : body;
-        const value = await applyPluginSettingsPatch(patch);
-        sendJson(res, 200, { ok: true, value });
+        const clean = validatePluginSettingsPatch(patch);
+        const currentValues = loadPluginSettings(pluginSettingsFile).values || {};
+        const values = { ...currentValues, ...clean };
+        if (!savePluginSettings(pluginSettingsFile, values)) throw new Error('could not persist plugin settings');
+        const { applied, pendingRestart } = applyPluginRuntimeSettings(clean);
+        sendJson(res, 200, {
+          ok: true,
+          value: {
+            saved: Object.keys(clean),
+            applied,
+            pendingRestart,
+            restartRequired: pendingRestart.length > 0,
+            hotKeys: [...HOT_SETTING_KEYS],
+            settings: collectPluginSettings(),
+          },
+        });
       } catch (error) {
         sendJson(res, 400, { ok: false, error: String(error && error.message || error) });
       }

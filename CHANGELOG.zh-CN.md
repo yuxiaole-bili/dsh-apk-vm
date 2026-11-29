@@ -4,6 +4,21 @@
 0.12.0 之前的历史仅保留在英文文件中。发布时请在 [docs/RELEASING.md](docs/RELEASING.md)
 的检查清单里确认本文件已同步更新。
 
+## 0.14.2 — 2026-11-29
+
+### 新增
+
+- 插件设置就地保存：设置页把值写入
+  `<dataDir>/.apk-vm/plugin-settings.json`，不再经过 DSH config editor 重启插件。
+- 热更新设置：autoStart、autoReinstall、frameFps、memoryGuard、maxInstances、
+  sharedResident、sharedSuspendAfterMs、sharedStopAfterMs、lockEnforcement、
+  lockControl 即时生效，无需重启插件或 Android 虚拟机；接口返回
+  `applied` / `pendingRestart`，设置页为每项标注「即时」或“重载后生效”。
+
+### 变更
+
+- 设置页不再依赖 configEditor，热更新项保存后不会触发插件重载；其余设置会持久化并在下次重载后生效。
+
 ## 0.14.1 — 2026-11-22
 
 ### 新增

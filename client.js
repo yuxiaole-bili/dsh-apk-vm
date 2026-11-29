@@ -94,7 +94,7 @@ window.__ModuleLoader__.load({
     var SWIPE_THRESHOLD_PX = 24;
     var FRAME_INTERVAL_MS = 500;
     var STATE_INTERVAL_MS = 2000;
-    var CLIENT_VERSION = '0.14.1';
+    var CLIENT_VERSION = '0.14.2';
 
     /* ------------------------------------------------------------------ *
      * Optional dsh-better-sidebar integration.
@@ -172,16 +172,18 @@ window.__ModuleLoader__.load({
       'update.dismiss': 'Dismiss',
       'update.checking': 'Checking for updates…',
       'settings.title': 'APK VM settings',
-      'settings.subtitle': 'These settings are stored in the plugin configuration. Saving restarts the plugin briefly.',
+      'settings.subtitle': 'Some settings apply immediately; the rest take effect after the plugin reloads.',
       'settings.loading': 'Loading settings…',
       'settings.save': 'Save settings',
       'settings.saving': 'Saving…',
-      'settings.saved': 'Saved. The plugin is restarting to apply the changes.',
+      'settings.savedHot': 'Saved. {applied} setting(s) applied immediately; {pending} will apply after the plugin reloads.',
       'settings.error': 'Could not save settings: {error}',
       'settings.readonly': 'Settings cannot be edited in this profile: {reason}',
       'settings.none': 'No editable settings are available.',
       'settings.openPlugin': 'Open plugin page',
-      'settings.restartHint': 'The plugin restarts automatically after saving.',
+      'settings.instant': 'instant',
+      'settings.afterReload': 'after reload',
+      'settings.hotHint': 'Settings marked “instant” apply without restarting the plugin or the Android VM.',
       'title': 'APK Virtual Machine',
       'subtitle': 'Boot a local open-source Android VM, install an APK, and preview its screen.',
       'apk.current': 'Current APK: {name}',
@@ -621,16 +623,18 @@ window.__ModuleLoader__.load({
       'update.dismiss': '关闭',
       'update.checking': '正在检查更新…',
       'settings.title': 'APK 虚拟机设置',
-      'settings.subtitle': '这些设置保存在插件配置中；保存后插件会短暂重启。',
+      'settings.subtitle': '部分设置即时生效；其余设置将在插件重载后生效。',
       'settings.loading': '正在加载设置…',
       'settings.save': '保存设置',
       'settings.saving': '保存中…',
-      'settings.saved': '已保存，插件正在重启以应用更改。',
+      'settings.savedHot': '已保存：{applied} 项即时生效；{pending} 项将在插件重载后生效。',
       'settings.error': '保存设置失败：{error}',
       'settings.readonly': '此 profile 中无法编辑设置：{reason}',
       'settings.none': '没有可编辑的设置。',
       'settings.openPlugin': '打开插件页',
-      'settings.restartHint': '保存后插件会自动重启。',
+      'settings.instant': '即时',
+      'settings.afterReload': '重载后生效',
+      'settings.hotHint': '标记为「即时」的设置无需重启插件或 Android 虚拟机即可生效。',
       'title': 'APK 虚拟机',
       'subtitle': '启动本地开源 Android 虚拟机，安装 APK 并在此预览屏幕。',
       'apk.current': '当前 APK：{name}',
@@ -2406,7 +2410,11 @@ window.__ModuleLoader__.load({
           setStatus({ busy: true, message: null, error: null });
           writePluginSettings(draft).then(function (body) {
             if (body && body.ok) {
-              setStatus({ busy: false, message: T('settings.saved'), error: null });
+              var value = body.value || {};
+              var applied = Array.isArray(value.applied) ? value.applied.length : 0;
+              var pending = Array.isArray(value.pendingRestart) ? value.pendingRestart.length : 0;
+              setStatus({ busy: false, message: T('settings.savedHot', { applied: applied, pending: pending }), error: null });
+              load();
             } else {
               setStatus({ busy: false, message: null, error: (body && body.error) || 'failed' });
             }
@@ -2496,7 +2504,7 @@ window.__ModuleLoader__.load({
                       'div',
                       { className: 'apkvm-setting-label' },
                       h('span', null, item.key),
-                      h('span', { className: 'apkvm-setting-hint' }, 'default: ' + String(item.default))
+                      h('span', { className: 'apkvm-setting-hint' }, (item.hot ? T('settings.instant') : T('settings.afterReload')) + ' · default: ' + String(item.default))
                     ),
                     control
                   );
@@ -2519,7 +2527,7 @@ window.__ModuleLoader__.load({
           ),
           status.message ? h('div', { className: 'apkvm-setting-hint' }, status.message) : null,
           status.error ? h('div', { className: 'apkvm-settings-error' }, T('settings.error', { error: status.error })) : null,
-          h('div', { className: 'apkvm-setting-hint' }, T('settings.restartHint'))
+          h('div', { className: 'apkvm-setting-hint' }, T('settings.hotHint'))
         );
       };
     }
