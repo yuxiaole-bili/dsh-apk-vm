@@ -30,12 +30,14 @@ reporting, advertising or a remote backend.
   default) and can be cleared from the panel or with `POST /apk-vm/activity/clear`.
   Because entries can contain screen content and command arguments (typed text is recorded
   as a character count only), clear the journal before sharing the panel or its recordings.
-- **Persisted VM leases.** `<profile>/.apk-vm/leases.json` stores the owner key, scope, session id,
-  workspace, display label and dedicated-reservation deadline for VM leases so that a
-  `conversation`/`project` VM stays reserved across DSH restarts. It is written only for VM
-  ownership bookkeeping, stays on this host and contains no screen content; delete the file
-  (or release the lease) to clear it. Leases record the DSH session id and workspace path, which
-  may be visible to other local conversations if the panel or activity log is shared.
+- **Persisted VM bindings.** `<profile>/.apk-vm/bindings.json` stores the binding kind
+  (`shared`/`session`), the owning DSH session id, workspace path, timestamps and the lock flag so
+  that a conversation keeps its VM across plugin restarts and other conversations get a clear
+  `vm-bound` conflict instead of silently sharing an emulator. The file is local to your machine;
+  releasing the VM (or letting the 30-minute binding expire) removes the entry, and uninstalling
+  the plugin removes the directory. Old `leases.json` files are migrated once and renamed
+  `leases.json.migrated-v1`; binding, release, takeover and lock changes are recorded in the local
+  activity journal.
 - **Remembered installed apps.** `<profile>/.apk-vm/installed-apps.json` stores the APK path,
   package name, label, launch activity and instance for APKs installed through the plugin, and
   archived copies live under `<profile>/.apk-vm/apks` (newest 10). Both stay on this host and are

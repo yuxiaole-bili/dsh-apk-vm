@@ -12,7 +12,7 @@ or `GET /apk-vm/guide`. The tool description also points here.
 2. Locate controls with `ui_dump` / `find_ui` / `assert_text`, and click them with
    `tap_text` or `tap_selector`; avoid blind device-pixel coordinates.
 3. Wait with `wait_for`; verify with `assert_text`; take a `screenshot` or `record` for evidence.
-4. Pass `instance` when a task targets a specific VM; never take over another session's lease
+4. Pass `instance` when a task targets a specific VM; never take over another session's binding
    without explicit approval.
 5. The guest is a rooted `userdebug` image — never type real credentials or private data into it.
 
@@ -26,11 +26,12 @@ or `GET /apk-vm/guide`. The tool description also points here.
 
 ## Mental model
 
-- The VM is a **leased device**. Leases have a scope (`shared`, `conversation`, `project`) and are
-  persisted to `<profile>/.apk-vm/leases.json`. A VM owned by another conversation returns a
-  `vm-busy` error (or `vm-takeover-required` for an admin panel action); `ownerForce: true`
-  (alias `force: true`) is an explicit takeover and should only be used when the user asked for
-  it. Dedicated (`conversation`/`project`) leases stay reserved for 24 h by default.
+- The VM is a **bound device**. A binding names the DSH session driving a VM (or `shared` for the
+  resident default VM) and is persisted to `<profile>/.apk-vm/bindings.json`. A VM bound to another
+  session returns `vm-bound` (an explicit `ownerForce: true` / alias `force: true` takeover is
+  allowed); `vm-locked` is a hard lock and cannot be taken over; `vm-expired` means the binding aged
+  out, so bind again. Bindings last 30 minutes and are renewed by use; an unbound extra VM becomes
+  an orphan and is reclaimed after 2 h by default.
 - **Only `ready` VMs accept input.** `info` returns `state`, `root`, `serial`, `size`,
   `density`, `dpr` and `coordinateMap`.
 - `instance` selects the VM: omit it to use the calling agent's assignment (the first
@@ -74,9 +75,9 @@ or `GET /apk-vm/guide`. The tool description also points here.
   `tap_selector`
 - **Debug:** `shell`, `adb` (raw argv), `logcat`, `getprop`, `setprop`, `root`, `screenshot`
   (`overlay: true` draws UIAutomator boxes), `record`, `perf`, `rotate`
-- **Instances & leases:** `list_instances`, `create_instance`, `rename_instance`, `destroy_instance`,
-  `owner_status`, `claim_vm`, `release_vm`, `ownerScope` (`shared|conversation|project`),
-  `ownerForce` (alias `force`)
+- **Instances & bindings:** `list_instances`, `create_instance`, `rename_instance`,
+  `destroy_instance`, `owner_status` (binding status), `claim_vm` (bind), `release_vm` (release),
+  `lock_vm`, `unlock_vm`, `ownerForce` (alias `force`, explicit takeover)
 - **Network / environment:** `network`, `proxy`, `env_snapshot`, `env_restore`, `install_ca`
 - **Flows and skills:** `flow_*` (record/replay a journey), `skill_*` (persisted app-operation
   skills with a Control Codebook), `control_*` (semantic-code tap/input, more layout-stable
@@ -116,33 +117,31 @@ The first `apk_vm` call in every new conversation returns this playbook once ins
 executing the requested action (`result.guideRequired: true`). Read it, then repeat the
 call. `action=guide` is always available and never touches a VM.
 
-## Shared vs dedicated VMs
+## Shared vs session-bound VMs
 
-The default instance is a **shared, resident** device: every conversation may use it, and it is
-never released or deleted. When idle for `sharedSuspendAfterMs` (5 min) it suspends into its
-quick-boot snapshot (state `suspended`; a start resumes it in ~6 s); after `sharedStopAfterMs`
-(1 h) suspended it is marked `stopped`. The AVD and snapshot are kept. Any `apk_vm` call, panel
-action or video client resets the idle timer, and a later start resumes it on demand.
-Entering it from a different conversation resets the guest to the home screen (so you never
-inherit someone else's foreground app). Use it for one-off inspection and short automations.
+The default instance is a **shared, resident** device: it can be used by any conversation until a
+session binds it. Bind it when you need a long-lived debugging device:
 
-If this conversation needs a long-lived debugging device — logins, installed apps, stable
-state — claim a dedicated VM instead of holding the shared one:
+- `{"action":"claim_vm","instance":"default"}` binds the default VM to this session for 30 minutes
+  (renewed by every call that routes to it).
+- `{"action":"create_instance","name":"my-debug","start":true}` starts an isolated extra VM and
+  binds it to this session.
+- `{"action":"owner_status"}` reports bindings; `{"action":"release_vm"}` releases yours.
 
-- `{"action":"claim_vm","instance":"default","ownerScope":"conversation"}` (or `"project"`)
-  reserves the default VM for this conversation/workspace, or
-- `{"action":"create_instance","name":"my-debug","start":true}` starts an isolated extra VM,
-- `owner_status` inspects leases; `release_vm` gives a VM back.
+When a conversation enters the shared default VM, the guest is reset to the home screen so you
+never inherit another session foreground app. While the default VM is `shared`, any conversation
+may use it; a VM bound to another session returns `vm-bound` unless you force a takeover
+(`ownerForce: true`, alias `force: true`) that the user asked for. Bindings survive plugin
+restarts; binding, release and takeover are recorded in the activity journal.
 
-Don't keep several agents on one shared VM. Leases are visible in the panel, and a VM owned
-by another conversation returns `vm-busy` unless you force a takeover (`ownerForce=true`, alias
-`force=true`). Dedicated reservations survive plugin restarts; the panel needs an explicit takeover
-(`x-apk-vm-takeover: 1`) for a VM held by another owner.
+The panel shows the current binding and offers Claim / Release / Take over. A VM whose binding
+expired returns `vm-expired`; bind it again. Extra VMs left unbound become orphans: stopped, AVD
+kept, reclaimed after `orphanTtlMs` (2 h).
 
 ## VM operation locks
 
-`lock_vm` / `unlock_vm` (or `POST /apk-vm/ownership` actions `lock`/`unlock`) make the current
-owner's lease a hard lock. While locked, every mutating request from another agent or the panel
+`lock_vm` / `unlock_vm` (or `POST /apk-vm/bindings` actions `lock`/`unlock`) make the current
+binding a hard lock. While locked, every mutating request from another agent or the panel
 is rejected with `409 vm-locked`; `ownerForce`/takeover cannot break it. The panel owner card
 shows the lock and offers Lock/Unlock; a local admin can force-unlock. A lock does not block
 read-only calls (`owner_status`, `list_instances`, `info`).
@@ -200,7 +199,7 @@ which can fit a third VM.
   `create_instance`'s `name` doubles as the initial display name when it is a valid id. From
   the panel, use Rename in the Instances card. Names persist in
   `<profile>/.apk-vm/instance-names.json`.
-- The panel follows the current conversation: it auto-selects the VM whose lease belongs to
+- The panel follows the current conversation: it auto-selects the VM whose binding belongs to
   the active session (falling back to `default`); a manual selection sticks for that session.
 
 ## Errors and recovery
@@ -209,9 +208,10 @@ which can fit a third VM.
   readiness usually arrives within a couple of seconds.
 - Screenshot or device timeouts return structured error codes (for example
   `EDEVICE_UNRESPONSIVE`); if the guest is wedged, `stop` + `start` is the recovery.
-- `vm-busy` / `vm-takeover-required`: inspect with `owner_status`; `release_vm` frees a lease,
-  `claim_vm` with `ownerForce: true` (alias `force: true`) is an explicit takeover. A reserved
-  lease stays reserved until `reservedUntil`, even across plugin restarts.
+- `vm-bound`: the VM is bound to another session; inspect with `owner_status`, release yours with
+  `release_vm`, or take over explicitly with `claim_vm` + `ownerForce: true` (alias `force: true`)
+  when the user asked for it.
+- `vm-expired`: the binding aged out (30 min TTL after the last use); bind again with `claim_vm`.
 - Failed calls are journaled too (`ok: false` with the error); read the activity log before
   retrying the same action.
 - Destructive actions need explicit confirmation: `destroy_instance` requires `confirm: true`,
@@ -246,7 +246,7 @@ You can operate a rooted Android VM with the apk_vm tool.
 2) Find controls with ui_dump/find_ui; click with tap_text or tap_selector (WebView DOM).
    Avoid blind device-pixel taps; screenshots are device pixels and the viewport is CSS pixels.
 3) Use wait_for instead of sleeping and assert_text to verify results.
-4) Pass instance when a task targets a specific VM; never steal another session's lease
+4) Pass instance when a task targets a specific VM; never steal another session's binding
    without explicit approval.
 5) Do not type secrets into the guest; it is a rooted userdebug image.
 6) On failure read the error and the activity log before retrying.

@@ -55,7 +55,7 @@ window.__ModuleLoader__.load({
     function readPluginVersion(force) {
       try {
         if (typeof fetch !== 'function') return Promise.resolve(null);
-        return fetch('/apk-vm/version?force=' + (force ? '1' : '0'), { cache: 'no-store' })
+        return fetch('/apk-vm/version?force=' + (force ? '1' : '0'), { cache: 'no-store', headers: panelSessionHeaders() })
           .then(function (response) { return response.json(); })
           .then(function (body) { return body && body.ok && body.value ? body.value : null; })
           .catch(function () { return null; });
@@ -67,7 +67,7 @@ window.__ModuleLoader__.load({
     function readPluginSettings() {
       try {
         if (typeof fetch !== 'function') return Promise.resolve(null);
-        return fetch('/apk-vm/settings', { cache: 'no-store' })
+        return fetch('/apk-vm/settings', { cache: 'no-store', headers: panelSessionHeaders() })
           .then(function (response) { return response.json(); })
           .then(function (body) { return body && body.ok ? body : null; })
           .catch(function () { return null; });
@@ -79,9 +79,14 @@ window.__ModuleLoader__.load({
     function writePluginSettings(patch) {
       try {
         if (typeof fetch !== 'function') return Promise.resolve(null);
+        var writeHeaders = { 'content-type': 'application/json' };
+        var writeSession = panelSessionHeaders();
+        for (var writeHeader in writeSession) {
+          if (Object.prototype.hasOwnProperty.call(writeSession, writeHeader)) writeHeaders[writeHeader] = writeSession[writeHeader];
+        }
         return fetch('/apk-vm/settings', {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: writeHeaders,
           body: JSON.stringify({ patch: patch || {} }),
         })
           .then(function (response) { return response.json(); })
@@ -94,7 +99,7 @@ window.__ModuleLoader__.load({
     var SWIPE_THRESHOLD_PX = 24;
     var FRAME_INTERVAL_MS = 500;
     var STATE_INTERVAL_MS = 2000;
-    var CLIENT_VERSION = '0.14.2';
+    var CLIENT_VERSION = '0.15.0';
 
     /* ------------------------------------------------------------------ *
      * Optional dsh-better-sidebar integration.
@@ -197,34 +202,38 @@ window.__ModuleLoader__.load({
       'pill.boot': 'boot {s}s',
       'pill.snapshot': 'quick {s}s',
       'pill.cold': 'cold {s}s',
-      'owner.pill': 'owner: {label}',
-      'owner.shared': 'shared',
-      'owner.conversation': 'conversation VM',
-      'owner.project': 'project VM',
-      'owner.title': 'VM usage',
-      'owner.none': 'unowned',
-      'owner.claim': 'Claim',
-      'owner.release': 'Release',
-      'owner.claimOk': 'VM claimed',
-      'owner.releaseOk': 'VM released',
-      'owner.busy': 'in use by {label}',
-      'owner.scope': 'Scope',
-      'owner.forceHint': 'Another owner holds this VM; release it first.',
-      'owner.reserved': 'Reserved by {label} until {time}',
-      'owner.takeover': 'Take over',
-      'owner.takeoverOk': 'Took over the VM',
-      'owner.takeoverHint': 'Another owner holds this VM. Take it over to control it; the change is recorded in the activity log.',
-      'owner.locked': 'Locked by {label} since {time}',
-      'owner.lock': 'Lock',
-      'owner.unlock': 'Unlock',
-      'owner.lockOk': 'VM locked for {label}',
-      'owner.unlockOk': 'VM unlocked',
-      'owner.lockHint': 'Locked: other agents and panel input are blocked until the lock owner (or a local admin) unlocks it.',
-      'owner.lockPanelHint': 'Locking blocks other agents and panel input until you unlock it.',
-      'owner.lockOff': 'Locks are disabled by configuration (lockEnforcement: off).',
-      'owner.lockAgentsOnly': 'Locks only block other agents; this panel can still operate (lockEnforcement: agents).',
-      'owner.lockUserOnly': 'Only the user can lock or unlock a VM (lockControl: user).',
-      'owner.admin': 'Administrator — can operate every VM',
+      'binding.title': 'VM binding',
+      'binding.current': 'Current VM: {name}',
+      'binding.owner': 'Bound to: {label}',
+      'binding.none': 'not bound',
+      'binding.ownerSelf': 'this session',
+      'binding.shared': 'shared',
+      'binding.expires': 'Expires at {time}',
+      'binding.locked': 'Locked by {label} since {time}',
+      'binding.takeover': 'Take over',
+      'binding.lock': 'Lock',
+      'binding.unlock': 'Unlock',
+      'binding.release': 'Release',
+      'binding.resume': 'Resume',
+      'binding.rebind': 'Bind again',
+      'binding.bind': 'Bind',
+      'binding.orphan': 'Released, waiting for reclaim ({time})',
+      'binding.orphanShort': 'released',
+      'binding.remaining': '{hours}h {minutes}m left',
+      'binding.conflictBound': 'This VM is bound to {label} until {time}; take it over to use it.',
+      'binding.conflictLocked': 'This VM is locked by {label}; only its owner or a local admin can unlock it.',
+      'binding.conflictExpired': 'The binding for this VM expired; bind it again to continue.',
+      'binding.noSession': 'This panel has no persistent session id, so other sessions may not recognize its binding after a reload.',
+      'binding.takeoverOk': 'Took over the VM binding',
+      'binding.bindOk': 'VM bound',
+      'binding.releaseOk': 'VM binding released',
+      'binding.lockOk': 'VM locked',
+      'binding.unlockOk': 'VM unlocked',
+      'binding.lockHint': 'While locked, other agents and panel input are rejected until the lock is released.',
+      'binding.lockOff': 'Locking is disabled by configuration (lockEnforcement: off).',
+      'binding.lockAgentsOnly': 'A lock only blocks other agents; this panel can still operate (lockEnforcement: agents).',
+      'binding.lockUserOnly': 'Only the user can lock or unlock a VM (lockControl: user).',
+      'binding.admin': 'Local administrator — can take over or unlock any VM',
       'action.start': 'Start VM',
       'action.starting': 'Starting…',
       'action.stop': 'Stop',
@@ -648,34 +657,38 @@ window.__ModuleLoader__.load({
       'pill.boot': '启动用时 {s} 秒',
       'pill.snapshot': '快照启动 {s} 秒',
       'pill.cold': '冷启动 {s} 秒',
-      'owner.pill': '使用者：{label}',
-      'owner.shared': '共享',
-      'owner.conversation': '对话专属',
-      'owner.project': '项目专属',
-      'owner.title': '虚拟机使用',
-      'owner.none': '未占用',
-      'owner.claim': '认领',
-      'owner.release': '释放',
-      'owner.claimOk': '已认领虚拟机',
-      'owner.releaseOk': '已释放虚拟机',
-      'owner.busy': '被 {label} 占用',
-      'owner.scope': '范围',
-      'owner.forceHint': '其他使用者正在占用，请先释放。',
-      'owner.reserved': '{label} 保留至 {time}',
-      'owner.takeover': '接管',
-      'owner.takeoverOk': '已接管虚拟机',
-      'owner.takeoverHint': '其他使用者正在占用此虚拟机；点击「接管」即可操作，变更会记录到活动日志。',
-      'owner.locked': '由 {label} 锁定（{time} 起）',
-      'owner.lock': '锁定',
-      'owner.unlock': '解锁',
-      'owner.lockOk': '已锁定虚拟机（{label}）',
-      'owner.unlockOk': '已解锁虚拟机',
-      'owner.lockHint': '已锁定：其他 Agent 与面板操作会被拒绝，直到锁所有者（或本地管理员）解锁。',
-      'owner.lockPanelHint': '锁定后其他 Agent 与面板操作都会被拒绝，直到解锁。',
-      'owner.lockOff': '配置已关闭操作锁（lockEnforcement: off）。',
-      'owner.lockAgentsOnly': '操作锁只阻止其他 Agent，本面板仍可操作（lockEnforcement: agents）。',
-      'owner.lockUserOnly': '只有用户可以加锁/解锁虚拟机（lockControl: user）。',
-      'owner.admin': '管理员 · 可操作所有虚拟机',
+      'binding.title': '虚拟机绑定',
+      'binding.current': '当前实例：{name}',
+      'binding.owner': '绑定方：{label}',
+      'binding.none': '未绑定',
+      'binding.ownerSelf': '本会话',
+      'binding.shared': '共享',
+      'binding.expires': '到期时间：{time}',
+      'binding.locked': '由 {label} 锁定（{time} 起）',
+      'binding.takeover': '接管',
+      'binding.lock': '锁定',
+      'binding.unlock': '解锁',
+      'binding.release': '释放',
+      'binding.resume': '恢复',
+      'binding.rebind': '重新绑定',
+      'binding.bind': '绑定',
+      'binding.orphan': '已释放，等待回收（{time}）',
+      'binding.orphanShort': '已释放',
+      'binding.remaining': '剩余 {hours} 小时 {minutes} 分',
+      'binding.conflictBound': '此虚拟机已被 {label} 绑定（至 {time}）；点击「接管」后即可使用。',
+      'binding.conflictLocked': '此虚拟机已被 {label} 锁定；只有绑定方或本地管理员可以解锁。',
+      'binding.conflictExpired': '此虚拟机的绑定已过期；请重新绑定后继续。',
+      'binding.noSession': '未能持久化面板会话 id；刷新后其他会话可能无法识别本面板的绑定。',
+      'binding.takeoverOk': '已接管虚拟机绑定',
+      'binding.bindOk': '已绑定虚拟机',
+      'binding.releaseOk': '已释放虚拟机绑定',
+      'binding.lockOk': '已锁定虚拟机',
+      'binding.unlockOk': '已解锁虚拟机',
+      'binding.lockHint': '锁定后其他 Agent 与面板操作都会被拒绝，直到解锁。',
+      'binding.lockOff': '配置已关闭操作锁（lockEnforcement: off）。',
+      'binding.lockAgentsOnly': '操作锁只阻止其他 Agent，本面板仍可操作（lockEnforcement: agents）。',
+      'binding.lockUserOnly': '只有用户可以加锁/解锁虚拟机（lockControl: user）。',
+      'binding.admin': '本地管理员 · 可接管或解锁任意虚拟机',
       'action.start': '启动虚拟机',
       'action.starting': '正在启动…',
       'action.stop': '停止',
@@ -1150,41 +1163,65 @@ window.__ModuleLoader__.load({
      * reject, so a dead Host route only produces an inline error banner.
      * ------------------------------------------------------------------ */
 
-    var PANEL_OWNER_ID = 'apkvm.panel.id';
-    var PANEL_OWNER_SCOPE = 'apkvm.panel.scope';
+    var PANEL_SESSION_STORAGE = 'apkvm.panel.id';
+    var panelSessionMemory = '';
+    var panelSessionPersisted = true;
 
-    function panelOwnerId() {
+    /** Stable panel session id (`panel-<random>`), persisted when storage allows. */
+    function panelSessionId() {
+      if (panelSessionMemory) return panelSessionMemory;
+      var stored = '';
       try {
-        var stored = window.localStorage.getItem(PANEL_OWNER_ID);
-        if (stored) return String(stored).slice(0, 120);
-        var created = Math.random().toString(36).slice(2, 10);
-        window.localStorage.setItem(PANEL_OWNER_ID, created);
-        return created;
+        stored = String(window.localStorage.getItem(PANEL_SESSION_STORAGE) || '').slice(0, 120);
       } catch (error) {
-        return 'default';
+        stored = '';
       }
-    }
-
-    function panelOwnerKey() {
-      return 'panel:' + panelOwnerScope() + ':' + panelOwnerId();
-    }
-
-    function panelOwnerScope() {
+      if (stored) {
+        panelSessionMemory = stored;
+        panelSessionPersisted = true;
+        return stored;
+      }
+      var created = 'panel-' + Math.random().toString(36).slice(2, 10);
+      panelSessionMemory = created;
       try {
-        var stored = window.localStorage.getItem(PANEL_OWNER_SCOPE);
-        return stored === 'conversation' || stored === 'project' ? stored : 'shared';
+        window.localStorage.setItem(PANEL_SESSION_STORAGE, created);
+        panelSessionPersisted = true;
       } catch (error) {
-        return 'shared';
+        panelSessionPersisted = false;
       }
+      return created;
     }
 
-    function panelOwnerHeaders() {
+    function panelSessionHeaders() {
       return {
-        'x-apk-vm-owner': panelOwnerKey(),
-        'x-apk-vm-scope': panelOwnerScope(),
+        'x-apk-vm-session': panelSessionId(),
         'x-apk-vm-role': 'admin',
-        'x-apk-vm-label': encodeURIComponent('桌面管理员'),
       };
+    }
+
+    var bindingConflictListener = null;
+
+    function setBindingConflictListener(listener) {
+      bindingConflictListener = typeof listener === 'function' ? listener : null;
+    }
+
+    /**
+     * Surface a binding conflict from ANY panel request, so a vm-bound /
+     * vm-locked / vm-expired answer never degrades into a generic failure
+     * toast when the offending request was not a binding action itself.
+     */
+    function reportBindingConflict(data) {
+      if (!bindingConflictListener || !isObject(data)) return;
+      var code = typeof data.code === 'string' ? data.code : '';
+      if (code !== 'vm-bound' && code !== 'vm-locked' && code !== 'vm-expired') return;
+      var binding = isObject(data.binding) ? data.binding : null;
+      bindingConflictListener({
+        code: code,
+        instanceId: (binding && binding.instanceId) || 'default',
+        binding: binding,
+        message: typeof data.error === 'string' ? data.error : '',
+        action: null,
+      });
     }
 
     var PORT_PRESETS = [
@@ -1206,11 +1243,9 @@ window.__ModuleLoader__.load({
         init.body = opts.body;
         headers['content-type'] = 'application/json';
       }
-      if (init.method !== 'GET' && init.method !== 'HEAD') {
-        var ownerHeaders = panelOwnerHeaders();
-        for (var ownerHeader in ownerHeaders) {
-          if (Object.prototype.hasOwnProperty.call(ownerHeaders, ownerHeader)) headers[ownerHeader] = ownerHeaders[ownerHeader];
-        }
+      var sessionHeaders = panelSessionHeaders();
+      for (var sessionHeader in sessionHeaders) {
+        if (Object.prototype.hasOwnProperty.call(sessionHeaders, sessionHeader)) headers[sessionHeader] = sessionHeaders[sessionHeader];
       }
       if (Object.keys(headers).length) init.headers = headers;
       return fetch(url, init)
@@ -1231,6 +1266,7 @@ window.__ModuleLoader__.load({
                 if (typeof data.error === 'string' && data.error) message = data.error;
                 else if (typeof data.message === 'string' && data.message) message = data.message;
               }
+              reportBindingConflict(data);
               return {
                 ok: false,
                 status: response.status,
@@ -1243,6 +1279,7 @@ window.__ModuleLoader__.load({
             }
             if (isObject(data) && data.ok === false) {
               var reason = typeof data.error === 'string' && data.error ? data.error : tr('err.request');
+              reportBindingConflict(data);
               return { ok: false, status: response.status, error: reason, data: data };
             }
             return { ok: true, status: response.status, error: '', data: data || {} };
@@ -1260,7 +1297,7 @@ window.__ModuleLoader__.load({
       if (typeof fetch !== 'function') {
         return Promise.resolve({ url: '', error: tr('err.noFetch') });
       }
-      return fetch(framePath || ('/apk-vm/frame?t=' + Date.now()), { cache: 'no-store' })
+      return fetch(framePath || ('/apk-vm/frame?t=' + Date.now()), { cache: 'no-store', headers: panelSessionHeaders() })
         .then(function (response) {
           if (!response.ok) {
             return response.text().then(function (text) {
@@ -1630,9 +1667,10 @@ window.__ModuleLoader__.load({
       '.apkvm-mini.active{color:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-bg-layer-2)}' +
       '.apkvm-mini:disabled{opacity:.5;cursor:default}' +
       '.apkvm-mini.danger:hover{color:var(--dsw-alias-state-error-primary);border-color:var(--dsw-alias-state-error-primary)}' +
-      '.apkvm-ownerbody{padding:6px 10px 9px;display:flex;flex-direction:column;gap:7px}' +
-      '.apkvm-ownerrow{font-size:11px;line-height:16px}' +
-      '.apkvm-ownercontrols{display:flex;align-items:center;gap:5px;flex-wrap:wrap}' +
+      '.apkvm-bindingbody{padding:6px 10px 9px;display:flex;flex-direction:column;gap:7px}' +
+      '.apkvm-bindingrow{font-size:11px;line-height:16px}' +
+      '.apkvm-bindingcontrols{display:flex;align-items:center;gap:5px;flex-wrap:wrap}' +
+      '.apkvm-bindingadmin{font-size:10px;color:var(--dsw-alias-label-secondary)}' +
       '.apkvm-appsbody{display:flex;flex-direction:column;gap:5px;padding-top:4px}' +
       '.apkvm-appslist{display:flex;flex-direction:column;gap:3px;max-height:180px}' +
       '.apkvm-approw{display:flex;align-items:center;gap:4px;min-width:0;font-size:11px}' +
@@ -2930,15 +2968,15 @@ window.__ModuleLoader__.load({
         var instancesListState = React.useState([]);
         var instancesList = instancesListState[0];
         var setInstancesList = instancesListState[1];
-        var ownershipState = React.useState(null);
-        var ownership = ownershipState[0];
-        var setOwnership = ownershipState[1];
-        var panelScopeState = React.useState(panelOwnerScope());
-        var panelScope = panelScopeState[0];
-        var setPanelScope = panelScopeState[1];
-        var ownerBusyState = React.useState(false);
-        var ownerBusy = ownerBusyState[0];
-        var setOwnerBusy = ownerBusyState[1];
+        var bindingsState = React.useState(null);
+        var bindingInfo = bindingsState[0];
+        var setBindingInfo = bindingsState[1];
+        var bindingConflictState = React.useState(null);
+        var bindingConflict = bindingConflictState[0];
+        var setBindingConflict = bindingConflictState[1];
+        var bindingBusyState = React.useState(false);
+        var bindingBusy = bindingBusyState[0];
+        var setBindingBusy = bindingBusyState[1];
         var gridOpenState = React.useState(false);
         var gridOpen = gridOpenState[0];
         var setGridOpen = gridOpenState[1];
@@ -3233,11 +3271,6 @@ window.__ModuleLoader__.load({
           }
         }
         pillMeta.push('v' + (hostVersion || CLIENT_VERSION));
-        var ownerSnapshot = snapshot && isObject(snapshot.owner) ? snapshot.owner : null;
-        if (ownerSnapshot) {
-          var ownerPillLabel = String(ownerSnapshot.label || ownerSnapshot.key || '').slice(0, 48);
-          if (ownerPillLabel) pillMeta.push(T('owner.pill', { label: ownerPillLabel }));
-        }
         var subtitleText = apkInfo
           ? T('apk.current', { name: apkInfo.label || apkInfo.packageName || apkInfo.path })
           : T('subtitle');
@@ -3261,9 +3294,14 @@ window.__ModuleLoader__.load({
             decoderError: extra && extra.decoderError ? String(extra.decoderError).slice(0, 400) : '',
           };
           try {
+            var reportHeaders = { 'content-type': 'application/json' };
+            var reportSession = panelSessionHeaders();
+            for (var reportHeader in reportSession) {
+              if (Object.prototype.hasOwnProperty.call(reportSession, reportHeader)) reportHeaders[reportHeader] = reportSession[reportHeader];
+            }
             fetch('/apk-vm/client-report', {
               method: 'POST',
-              headers: { 'content-type': 'application/json' },
+              headers: reportHeaders,
               body: JSON.stringify(payload),
               cache: 'no-store',
             }).catch(function () {});
@@ -3302,7 +3340,7 @@ window.__ModuleLoader__.load({
           loadState();
           loadApks();
           loadInstances();
-          loadOwnership();
+          loadBindings();
           loadDevices();
           loadFlows();
           loadSkills();
@@ -3318,7 +3356,7 @@ window.__ModuleLoader__.load({
           var instancePollId = setInterval(function () {
             if (mountedRef.current) {
               loadInstances();
-              loadOwnership();
+              loadBindings();
             }
           }, 5000);
           return function () {
@@ -3332,7 +3370,20 @@ window.__ModuleLoader__.load({
           };
         }, []);
 
-        // Follow the conversation: select the VM owned by the current session
+        // Surface binding conflicts reported by any panel request in the top
+        // conflict bar (bind/release/takeover/lock/unlock do this too, but a
+        // plain device action such as Home can be rejected with vm-bound as
+        // well and must offer the same recovery actions).
+        React.useEffect(function () {
+          setBindingConflictListener(function (conflict) {
+            setBindingConflict(conflict);
+          });
+          return function () {
+            setBindingConflictListener(null);
+          };
+        }, []);
+
+        // Follow the session: select the VM bound to the current session
         // (once per session, unless the user picked a VM manually).
         React.useEffect(function () {
           if (!currentSessionId) return;
@@ -3345,8 +3396,8 @@ window.__ModuleLoader__.load({
           var match = null;
           for (var i = 0; i < list.length; i += 1) {
             var entry = list[i];
-            var info = entry && isObject(entry.ownerInfo) ? entry.ownerInfo : null;
-            if (info && info.sessionId && String(info.sessionId) === String(currentSessionId)) {
+            var binding = entry && isObject(entry.binding) ? entry.binding : null;
+            if (binding && binding.ownerId && String(binding.ownerId) === String(currentSessionId)) {
               match = entry;
               break;
             }
@@ -3773,7 +3824,8 @@ window.__ModuleLoader__.load({
           setInspectSelected(null);
           loadFlows();
           loadSkills();
-          loadOwnership();
+          loadBindings();
+          setBindingConflict(null);
           setNetwork(null);
           loadNetwork();
           stopLiveLogcat();
@@ -3791,20 +3843,32 @@ window.__ModuleLoader__.load({
           });
         }
 
-        function loadOwnership() {
-          var id = activeInstanceRef.current || 'default';
-          return requestJson('/apk-vm/ownership?instanceId=' + encodeURIComponent(id), null, T).then(function (result) {
+        function loadBindings() {
+          return requestJson('/apk-vm/bindings', null, T).then(function (result) {
             if (!mountedRef.current) return result;
-            if (result.ok && isObject(result.data)) setOwnership(result.data);
+            if (result.ok && isObject(result.data)) setBindingInfo(result.data);
             return result;
           });
         }
 
-        function panelOwnsCurrentVm() {
-          return Boolean(ownership && isObject(ownership.owner) && ownership.owner.key === panelOwnerKey());
+        /** Pick the binding of one instance out of a GET /apk-vm/bindings payload. */
+        function bindingFor(instanceId, info) {
+          var bindings = info && Array.isArray(info.bindings) ? info.bindings : [];
+          for (var i = 0; i < bindings.length; i += 1) {
+            if (bindings[i] && String(bindings[i].instanceId) === String(instanceId)) return bindings[i];
+          }
+          if (info && isObject(info.current) && String(info.current.instanceId) === String(instanceId)) return info.current;
+          return null;
         }
 
-        function formatOwnerTime(value) {
+        function bindingLabelText(binding) {
+          if (!binding || !isObject(binding)) return T('binding.none');
+          if (binding.kind === 'shared') return T('binding.shared');
+          if (binding.ownerId && String(binding.ownerId) === panelSessionId()) return T('binding.ownerSelf');
+          return String(binding.ownerLabel || binding.ownerId || T('binding.none'));
+        }
+
+        function formatBindingTime(value) {
           var stamp = Number(value);
           if (!isFinite(stamp) || stamp <= 0) return '';
           try {
@@ -3814,158 +3878,87 @@ window.__ModuleLoader__.load({
           }
         }
 
-        function claimPanelOwner(force) {
-          if (ownerBusy) return;
-          var id = activeInstanceRef.current || 'default';
-          setOwnerBusy(true);
-          requestJson('/apk-vm/ownership', {
-            method: 'POST',
-            body: JSON.stringify({
-              action: 'claim',
-              instanceId: id,
-              ownerKey: panelOwnerKey(),
-              ownerScope: panelScope,
-              ownerLabel: '桌面面板',
-              force: force === true,
-            }),
-          }, T).then(function (result) {
-            if (!mountedRef.current) return;
-            setOwnerBusy(false);
-            if (!result.ok) {
-              pushToast('error', (result.error || T('err.action')).slice(0, 400));
-              loadOwnership();
-              return;
-            }
-            pushToast('success', force === true ? T('owner.takeoverOk') : T('owner.claimOk'));
-            loadOwnership();
-            loadInstances();
-            loadState();
-          });
+        function formatBindingRemaining(expiresAt) {
+          var remaining = Number(expiresAt) - Date.now();
+          if (!isFinite(remaining) || remaining < 0) remaining = 0;
+          var minutes = Math.ceil(remaining / 60000);
+          return T('binding.remaining', { hours: Math.floor(minutes / 60), minutes: minutes % 60 });
         }
 
-        function lockPanelOwner() {
-          if (ownerBusy) return;
-          var id = activeInstanceRef.current || 'default';
-          setOwnerBusy(true);
-          requestJson('/apk-vm/ownership', {
-            method: 'POST',
-            body: JSON.stringify({
-              action: 'lock',
-              instanceId: id,
-              ownerKey: panelOwnerKey(),
-              ownerScope: panelScope,
-              ownerLabel: '桌面面板',
-            }),
-          }, T).then(function (result) {
-            if (!mountedRef.current) return;
-            setOwnerBusy(false);
-            if (!result.ok) {
-              pushToast('error', (result.error || T('err.action')).slice(0, 400));
-              loadOwnership();
-              return;
+        function instanceDisplayName(id) {
+          var list = Array.isArray(instancesList) ? instancesList : [];
+          for (var i = 0; i < list.length; i += 1) {
+            if (list[i] && String(list[i].id) === String(id)) {
+              return String(list[i].name || (id === 'default' ? T('instances.default') : id));
             }
-            pushToast('success', T('owner.lockOk', { label: (result.owner && result.owner.label) || '桌面面板' }));
-            loadOwnership();
-            loadInstances();
-            loadState();
-          });
-        }
-
-        function unlockPanelOwner() {
-          if (ownerBusy) return;
-          var id = activeInstanceRef.current || 'default';
-          setOwnerBusy(true);
-          requestJson('/apk-vm/ownership', {
-            method: 'POST',
-            body: JSON.stringify({
-              action: 'unlock',
-              instanceId: id,
-              ownerKey: panelOwnerKey(),
-              ownerScope: panelScope,
-              ownerLabel: '桌面面板',
-              force: true,
-            }),
-          }, T).then(function (result) {
-            if (!mountedRef.current) return;
-            setOwnerBusy(false);
-            if (!result.ok) {
-              pushToast('error', (result.error || T('err.action')).slice(0, 400));
-              loadOwnership();
-              return;
-            }
-            pushToast('success', T('owner.unlockOk'));
-            loadOwnership();
-            loadInstances();
-            loadState();
-          });
-        }
-
-        function releasePanelOwner() {
-          if (ownerBusy) return;
-          var id = activeInstanceRef.current || 'default';
-          var activeKey = ownership && isObject(ownership.owner) && String(ownership.owner.key || '').indexOf('panel:') === 0
-            ? ownership.owner.key
-            : panelOwnerKey();
-          setOwnerBusy(true);
-          requestJson('/apk-vm/ownership', {
-            method: 'POST',
-            body: JSON.stringify({ action: 'release', instanceId: id, ownerKey: activeKey }),
-          }, T).then(function (result) {
-            if (!mountedRef.current) return;
-            setOwnerBusy(false);
-            if (!result.ok) {
-              pushToast('error', (result.error || T('err.action')).slice(0, 400));
-              loadOwnership();
-              return;
-            }
-            pushToast('success', T('owner.releaseOk'));
-            loadOwnership();
-            loadState();
-          });
-        }
-
-        function changePanelScope(next) {
-          if ((next !== 'shared' && next !== 'conversation' && next !== 'project') || next === panelScope) return;
-          var id = activeInstanceRef.current || 'default';
-          var beforeKey = panelOwnerKey();
-          var owns = Boolean(ownership && isObject(ownership.owner) && ownership.owner.key === beforeKey);
-          try {
-            window.localStorage.setItem(PANEL_OWNER_SCOPE, next);
-          } catch (error) {
-            // ignore storage failures
           }
-          setPanelScope(next);
-          if (!owns) {
-            loadOwnership();
+          return id === 'default' ? T('instances.default') : String(id || '');
+        }
+
+        function bindingConflictText(conflict) {
+          if (!conflict) return '';
+          var label = bindingLabelText(conflict.binding);
+          var expiresAt = conflict.binding && Number(conflict.binding.expiresAt) > 0 ? Number(conflict.binding.expiresAt) : 0;
+          var time = expiresAt ? formatBindingTime(expiresAt) : '';
+          if (conflict.code === 'vm-bound') return T('binding.conflictBound', { label: label, time: time });
+          if (conflict.code === 'vm-locked') return T('binding.conflictLocked', { label: label });
+          if (conflict.code === 'vm-expired') return T('binding.conflictExpired');
+          return conflict.message || T('err.action');
+        }
+
+        /** A 409 vm-bound/vm-locked/vm-expired becomes an inline conflict bar. */
+        function handleBindingFailure(result, action) {
+          var data = result && isObject(result.data) ? result.data : null;
+          var code = data && typeof data.code === 'string' ? data.code : '';
+          var conflictCode =
+            result && result.status === 409 && (code === 'vm-bound' || code === 'vm-locked' || code === 'vm-expired')
+              ? code
+              : '';
+          var conflictBinding = data && isObject(data.binding) ? data.binding : null;
+          var targetId = conflictBinding && conflictBinding.instanceId
+            ? String(conflictBinding.instanceId)
+            : activeInstanceRef.current || 'default';
+          if (conflictCode) {
+            setBindingConflict({
+              code: conflictCode,
+              instanceId: targetId,
+              binding: conflictBinding,
+              message: result && result.error ? String(result.error) : '',
+              action: action || '',
+            });
+            setToast(null);
+            loadBindings();
+            loadInstances();
+            loadState();
             return;
           }
-          var afterKey = panelOwnerKey();
-          setOwnerBusy(true);
-          requestJson('/apk-vm/ownership', {
+          pushToast('error', ((result && result.error) || T('err.action')).slice(0, 400));
+          loadBindings();
+        }
+
+        function postBindingAction(action, options) {
+          if (bindingBusy) return Promise.resolve(null);
+          var opts = isObject(options) ? options : {};
+          var id = opts.instanceId ? String(opts.instanceId) : activeInstanceRef.current || 'default';
+          var body = { action: action, instanceId: id };
+          if (opts.force === true) body.force = true;
+          setBindingBusy(true);
+          return requestJson('/apk-vm/bindings', {
             method: 'POST',
-            body: JSON.stringify({ action: 'release', instanceId: id, ownerKey: beforeKey }),
+            body: JSON.stringify(body),
           }, T).then(function (result) {
-            if (!mountedRef.current || !result.ok) return result;
-            return requestJson('/apk-vm/ownership', {
-              method: 'POST',
-              body: JSON.stringify({
-                action: 'claim',
-                instanceId: id,
-                ownerKey: afterKey,
-                ownerScope: next,
-                ownerLabel: '桌面面板',
-              }),
-            }, T);
-          }).then(function (result) {
-            if (!mountedRef.current) return;
-            setOwnerBusy(false);
-            if (!result || !result.ok) {
-              pushToast('error', ((result && result.error) || T('err.action')).slice(0, 400));
-            } else {
-              pushToast('success', T('owner.claimOk'));
+            if (!mountedRef.current) return result;
+            setBindingBusy(false);
+            if (!result.ok) {
+              handleBindingFailure(result, action);
+              return result;
             }
-            loadOwnership();
+            setBindingConflict(null);
+            pushToast('success', T('binding.' + action + 'Ok'));
+            loadBindings();
+            loadInstances();
             loadState();
+            return result;
           });
         }
 
@@ -5684,9 +5677,9 @@ window.__ModuleLoader__.load({
           var path = id === 'default' ? '/apk-vm/touch' : '/apk-vm/instances/' + encodeURIComponent(id) + '/touch';
           try {
             var touchHeaders = { 'content-type': 'application/json' };
-            var ownerHeaders = panelOwnerHeaders();
-            for (var ownerHeader in ownerHeaders) {
-              if (Object.prototype.hasOwnProperty.call(ownerHeaders, ownerHeader)) touchHeaders[ownerHeader] = ownerHeaders[ownerHeader];
+            var touchSession = panelSessionHeaders();
+            for (var touchHeader in touchSession) {
+              if (Object.prototype.hasOwnProperty.call(touchSession, touchHeader)) touchHeaders[touchHeader] = touchSession[touchHeader];
             }
             fetch(path, {
               method: 'POST',
@@ -6474,12 +6467,10 @@ window.__ModuleLoader__.load({
                   : null,
                 instancesList.map(function (entry) {
                   var isDefault = entry.id === 'default';
-                  var ownerInfo = entry.ownerInfo && isObject(entry.ownerInfo) ? entry.ownerInfo : null;
-                  var owner = ownerInfo
-                    ? String(ownerInfo.label || ownerInfo.key || '')
-                    : entry.owner ? String(entry.owner).replace(/^agent-/, '').slice(0, 14) : '';
-                  var ownerScope = ownerInfo && ownerInfo.scope && ownerInfo.scope !== 'shared'
-                    ? ' · ' + T('owner.' + ownerInfo.scope)
+                  var binding = entry.binding && isObject(entry.binding) ? entry.binding : null;
+                  var bindingIsOrphan = Boolean(binding && binding.kind === 'orphan');
+                  var bindingTag = binding
+                    ? ' · ' + (bindingIsOrphan ? T('binding.orphanShort') : bindingLabelText(binding))
                     : '';
                   var idle = Number(entry.idleMs) >= 0 ? Math.max(0, Math.round(Number(entry.idleMs) / 1000)) : null;
                   return h(
@@ -6489,7 +6480,7 @@ window.__ModuleLoader__.load({
                       'div',
                       { className: 'apkvm-instname', title: entry.id },
                       isDefault ? (entry.name ? entry.name + ' (' + T('instances.default') + ')' : T('instances.default')) : entry.name || entry.id,
-                      h('span', { className: 'apkvm-dim' }, ' · ' + (entry.state || '?') + (owner ? ' · ' + owner + ownerScope : ''))
+                      h('span', { className: 'apkvm-dim' }, ' · ' + (entry.state || '?') + bindingTag)
                     ),
                     h(
                       'div',
@@ -6503,9 +6494,28 @@ window.__ModuleLoader__.load({
                         idle !== null && !isDefault ? T('instances.idle', { seconds: idle }) : '',
                       ].filter(Boolean).join(' · ')
                     ),
+                    bindingIsOrphan
+                      ? h('div', { className: 'apkvm-dim' }, T('binding.orphan', { time: formatBindingRemaining(binding.expiresAt) }))
+                      : null,
                     h(
                       'div',
                       { className: 'apkvm-instactions' },
+                      bindingIsOrphan
+                        ? h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'apkvm-mini',
+                              title: T('binding.resume'),
+                              onClick: function (event) {
+                                event.preventDefault();
+                                // Resume an orphan: force lets the host clear the orphan record.
+                                postBindingAction('bind', { instanceId: entry.id, force: true });
+                              },
+                            },
+                            T('binding.resume')
+                          )
+                        : null,
                       h(
                         'button',
                         {
@@ -6570,152 +6580,166 @@ window.__ModuleLoader__.load({
             )
           : null;
 
-        var currentOwner = ownership && isObject(ownership.owner) ? ownership.owner : null;
-        var panelOwns = Boolean(currentOwner && currentOwner.key === panelOwnerKey());
-        var ownerLabel = currentOwner ? String(currentOwner.label || currentOwner.key) : T('owner.none');
-        var ownerReservedUntil = currentOwner && Number(currentOwner.reservedUntil) > 0 ? Number(currentOwner.reservedUntil) : 0;
-        var ownerReservedText = ownerReservedUntil ? formatOwnerTime(ownerReservedUntil) : '';
-        var ownerLocked = Boolean(currentOwner && currentOwner.locked === true);
-        var ownerLockedAt = ownerLocked && Number(currentOwner.lockedAt) > 0 ? formatOwnerTime(Number(currentOwner.lockedAt)) : '';
+        var activeBinding = bindingFor(activeInstance, bindingInfo);
+        var bindingPanelSession = panelSessionId();
+        var bindingOwnerSelf = Boolean(activeBinding && activeBinding.ownerId && String(activeBinding.ownerId) === bindingPanelSession);
+        var bindingLocked = Boolean(activeBinding && activeBinding.locked === true);
+        var bindingLabel = bindingLabelText(activeBinding);
+        var bindingExpiresAt = activeBinding && Number(activeBinding.expiresAt) > 0 ? Number(activeBinding.expiresAt) : 0;
+        var bindingExpiresText = bindingExpiresAt ? formatBindingTime(bindingExpiresAt) : '';
+        var bindingLockedAt = bindingLocked && activeBinding && Number(activeBinding.lockedAt) > 0 ? formatBindingTime(Number(activeBinding.lockedAt)) : '';
+        var bindingOrphan = Boolean(activeBinding && activeBinding.kind === 'orphan');
+        var bindingTakeover = Boolean(
+          (activeBinding && activeBinding.kind === 'session' && !bindingOwnerSelf) ||
+            (bindingConflict && bindingConflict.code === 'vm-bound')
+        );
         var lockPolicy = snapshot && isObject(snapshot.lockPolicy) ? snapshot.lockPolicy : { enforcement: 'all', control: 'all' };
         var lockDisabled = lockPolicy.enforcement === 'off';
         var lockAgentsOnly = lockPolicy.enforcement === 'agents';
         var lockUserOnly = lockPolicy.control === 'user';
-        var ownerCard = h(
+        var bindingCard = h(
           'details',
-          { className: 'apkvm-card apkvm-owner', open: true },
+          { className: 'apkvm-card apkvm-binding', open: true },
           h(
             'summary',
             { className: 'apkvm-debug-summary' },
-            h('span', { className: 'apkvm-card-title' }, T('owner.title')),
-            h('span', { className: 'apkvm-dim', style: { marginLeft: 'auto' } }, ownerLabel),
+            h('span', { className: 'apkvm-card-title' }, T('binding.title')),
+            h('span', { className: 'apkvm-dim', style: { marginLeft: 'auto' } }, bindingLabel),
             h('span', { className: 'apkvm-chevron', 'aria-hidden': 'true' }, '▸')
           ),
           h(
             'div',
-            { className: 'apkvm-ownerbody' },
-            h('div', { className: 'apkvm-owneradmin' }, T('owner.admin')),
+            { className: 'apkvm-bindingbody' },
+            h('div', { className: 'apkvm-bindingadmin' }, T('binding.admin')),
             h(
               'div',
-              { className: 'apkvm-ownerrow' },
-              h('span', { className: 'apkvm-dim' }, T('owner.pill', { label: ownerLabel })),
-              currentOwner && !panelOwns
-                ? h('span', { className: 'apkvm-dim' }, ' · ' + T('owner.busy', { label: ownerLabel }))
-                : null
+              { className: 'apkvm-bindingrow' },
+              h('span', { className: 'apkvm-dim' }, T('binding.current', { name: instanceDisplayName(activeInstance) }))
             ),
-            ownerReservedText
-              ? h('div', { className: 'apkvm-dim' }, T('owner.reserved', { label: ownerLabel, time: ownerReservedText }))
+            h(
+              'div',
+              { className: 'apkvm-bindingrow' },
+              h('span', { className: 'apkvm-dim' }, activeBinding ? T('binding.owner', { label: bindingLabel }) : T('binding.none'))
+            ),
+            bindingOrphan
+              ? h('div', { className: 'apkvm-dim' }, T('binding.orphan', { time: formatBindingRemaining(bindingExpiresAt) }))
               : null,
-            ownerLocked
-              ? h('div', { className: 'apkvm-dim' }, T('owner.locked', { label: ownerLabel, time: ownerLockedAt || '' }))
+            !bindingOrphan && bindingExpiresText
+              ? h('div', { className: 'apkvm-dim' }, T('binding.expires', { time: bindingExpiresText }))
+              : null,
+            bindingLocked
+              ? h('div', { className: 'apkvm-dim' }, T('binding.locked', { label: bindingLabel, time: bindingLockedAt || '' }))
               : null,
             lockDisabled
-              ? h('div', { className: 'apkvm-dim' }, T('owner.lockOff'))
+              ? h('div', { className: 'apkvm-dim' }, T('binding.lockOff'))
               : lockAgentsOnly
-                ? h('div', { className: 'apkvm-dim' }, T('owner.lockAgentsOnly'))
+                ? h('div', { className: 'apkvm-dim' }, T('binding.lockAgentsOnly'))
                 : lockUserOnly
-                  ? h('div', { className: 'apkvm-dim' }, T('owner.lockUserOnly'))
+                  ? h('div', { className: 'apkvm-dim' }, T('binding.lockUserOnly'))
                   : null,
             h(
               'div',
-              { className: 'apkvm-ownercontrols' },
-              h('span', { className: 'apkvm-dim' }, T('owner.scope')),
-              ['shared', 'conversation', 'project'].map(function (scope) {
-                return h(
-                  'button',
-                  {
-                    key: scope,
-                    type: 'button',
-                    className: 'apkvm-mini' + (panelScope === scope ? ' active' : ''),
-                    disabled: ownerBusy,
-                    onClick: function (event) {
-                      event.preventDefault();
-                      changePanelScope(scope);
+              { className: 'apkvm-bindingcontrols' },
+              bindingOrphan
+                ? h(
+                    'button',
+                    {
+                      key: 'resume',
+                      type: 'button',
+                      className: 'apkvm-mini',
+                      disabled: bindingBusy,
+                      title: T('binding.resume'),
+                      onClick: function (event) {
+                        event.preventDefault();
+                        // Resume an orphan: force lets the host clear the orphan record.
+                        postBindingAction('bind', { instanceId: activeInstance, force: true });
+                      },
                     },
-                  },
-                  T('owner.' + scope)
-                );
-              }),
-              currentOwner && !panelOwns
+                    T('binding.resume')
+                  )
+                : !activeBinding
+                  ? h(
+                      'button',
+                      {
+                        key: 'bind',
+                        type: 'button',
+                        className: 'apkvm-mini',
+                        disabled: bindingBusy,
+                        onClick: function (event) {
+                          event.preventDefault();
+                          postBindingAction('bind', { instanceId: activeInstance });
+                        },
+                      },
+                      T('binding.bind')
+                    )
+                  : null,
+              bindingTakeover
                 ? h(
                     'button',
                     {
                       key: 'takeover',
                       type: 'button',
                       className: 'apkvm-mini',
-                      disabled: ownerBusy,
-                      title: T('owner.takeoverHint'),
+                      disabled: bindingBusy,
                       onClick: function (event) {
                         event.preventDefault();
-                        claimPanelOwner(true);
+                        postBindingAction('takeover', { instanceId: activeInstance });
                       },
                     },
-                    T('owner.takeover')
+                    T('binding.takeover')
                   )
                 : null,
-              panelOwns && !ownerLocked && !lockDisabled
+              bindingOwnerSelf && !bindingLocked && !lockDisabled
                 ? h(
                     'button',
                     {
                       key: 'lock',
                       type: 'button',
                       className: 'apkvm-mini',
-                      disabled: ownerBusy,
-                      title: T('owner.lockPanelHint'),
+                      disabled: bindingBusy,
                       onClick: function (event) {
                         event.preventDefault();
-                        lockPanelOwner();
+                        postBindingAction('lock', { instanceId: activeInstance });
                       },
                     },
-                    T('owner.lock')
+                    T('binding.lock')
                   )
                 : null,
-              ownerLocked
+              bindingLocked
                 ? h(
                     'button',
                     {
                       key: 'unlock',
                       type: 'button',
                       className: 'apkvm-mini',
-                      disabled: ownerBusy,
+                      disabled: bindingBusy,
                       onClick: function (event) {
                         event.preventDefault();
-                        unlockPanelOwner();
+                        postBindingAction('unlock', { instanceId: activeInstance, force: !bindingOwnerSelf });
                       },
                     },
-                    T('owner.unlock')
+                    T('binding.unlock')
                   )
                 : null,
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'apkvm-mini',
-                  disabled: ownerBusy || panelOwns || Boolean(currentOwner),
-                  onClick: function (event) {
-                    event.preventDefault();
-                    claimPanelOwner(false);
-                  },
-                },
-                T('owner.claim')
-              ),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'apkvm-mini',
-                  disabled: ownerBusy || !panelOwns,
-                  onClick: function (event) {
-                    event.preventDefault();
-                    releasePanelOwner();
-                  },
-                },
-                T('owner.release')
-              )
+              bindingOwnerSelf
+                ? h(
+                    'button',
+                    {
+                      key: 'release',
+                      type: 'button',
+                      className: 'apkvm-mini',
+                      disabled: bindingBusy,
+                      onClick: function (event) {
+                        event.preventDefault();
+                        postBindingAction('release', { instanceId: activeInstance });
+                      },
+                    },
+                    T('binding.release')
+                  )
+                : null
             ),
-            currentOwner && !panelOwns
-              ? h('div', { className: 'apkvm-dim' }, ownerLocked ? T('owner.lockHint') : T('owner.takeoverHint'))
-              : null
+            bindingLocked ? h('div', { className: 'apkvm-dim' }, T('binding.lockHint')) : null,
+            panelSessionPersisted ? null : h('div', { className: 'apkvm-dim' }, T('binding.noSession'))
           )
         );
 
@@ -8277,11 +8301,14 @@ window.__ModuleLoader__.load({
             var label = entry.id === 'default'
               ? entry.name ? entry.name + ' (' + T('instances.default') + ')' : T('instances.default')
               : entry.name || entry.id;
-            var owner = entry.owner ? String(entry.owner).replace(/^agent-/, '').slice(0, 10) : '';
+            var binding = entry.binding && isObject(entry.binding) ? entry.binding : null;
+            var bindingTag = binding
+              ? (binding.kind === 'orphan' ? T('binding.orphanShort') : bindingLabelText(binding))
+              : '';
             return h(
               'option',
               { key: entry.id, value: entry.id },
-              label + (entry.state ? ' · ' + entry.state : '') + (owner ? ' · ' + owner : '')
+              label + (entry.state ? ' · ' + entry.state : '') + (bindingTag ? ' · ' + bindingTag : '')
             );
           })
         );
@@ -8488,6 +8515,54 @@ window.__ModuleLoader__.load({
               )
             : null;
 
+        var bindingConflictBanner = bindingConflict
+          ? h(
+              'div',
+              { className: 'apkvm-banner warn', role: 'alert' },
+              h('span', { className: 'apkvm-banner-text' }, bindingConflictText(bindingConflict)),
+              bindingConflict.code === 'vm-bound'
+                ? actionBtn(T('binding.takeover'), {
+                    key: 'binding-conflict-takeover',
+                    small: true,
+                    disabled: bindingBusy,
+                    onClick: function () {
+                      postBindingAction('takeover', { instanceId: bindingConflict.instanceId });
+                    },
+                  })
+                : bindingConflict.code === 'vm-locked'
+                  ? actionBtn(T('binding.unlock'), {
+                      key: 'binding-conflict-unlock',
+                      small: true,
+                      disabled: bindingBusy,
+                      onClick: function () {
+                        postBindingAction('unlock', { instanceId: bindingConflict.instanceId, force: true });
+                      },
+                    })
+                  : actionBtn(T('binding.rebind'), {
+                      key: 'binding-conflict-rebind',
+                      small: true,
+                      disabled: bindingBusy,
+                      onClick: function () {
+                        postBindingAction('bind', { instanceId: bindingConflict.instanceId });
+                      },
+                    }),
+              h(
+                'button',
+                {
+                  key: 'binding-conflict-close',
+                  type: 'button',
+                  className: 'apkvm-banner-close',
+                  title: T('action.dismiss'),
+                  'aria-label': T('action.dismiss'),
+                  onClick: function () {
+                    setBindingConflict(null);
+                  },
+                },
+                '×'
+              )
+            )
+          : null;
+
         function onScreenKeyDown(event) {
           if (!ready || inspectMode || !event) return;
           var target = event.target;
@@ -8665,6 +8740,7 @@ window.__ModuleLoader__.load({
             : null,
           versionBanner,
           stateErrorBanner,
+          bindingConflictBanner,
           toastBanner,
           h(
             'div',
@@ -8675,7 +8751,7 @@ window.__ModuleLoader__.load({
               setupCard,
               apkCard,
               instancesCard,
-              ownerCard,
+              bindingCard,
               wideDashboard ? null : activityCard,
               wideDashboard ? null : debugCard,
               flowCard,

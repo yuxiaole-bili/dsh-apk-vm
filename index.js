@@ -26,8 +26,13 @@ import { AndroidVm } from './lib/android.js';
 import { InstanceManager } from './lib/instances.js';
 import { defaultInstanceNamesPath } from './lib/instance-names.js';
 import { loadPluginSettings, mergePluginSettings, pluginSettingsPath, savePluginSettings } from './lib/plugin-settings.js';
-import { OWNER_SCOPE, VmLeaseConflict, normalizeScope } from './lib/vm-ownership.js';
-import { TAKEOVER_HEADER, checkOwnerAccess, ownerFromHttp, takeoverFromHttp } from './lib/http-owner.js';
+import {
+  BindingError,
+  DEFAULT_BIND_TTL_MS,
+  DEFAULT_ORPHAN_TTL_MS,
+  SHARED_OWNER_ID,
+  normalizeSessionId,
+} from './lib/bindings.js';
 import { ScrcpySession, annexbToAvcc, CONTROL_MESSAGE_TYPE } from './lib/scrcpy.js';
 import { detectEnvironment, createAvd, installSystemImage, installSdkPackages, bootstrapSdk, resolveSystemImage } from './lib/setup.js';
 import { createAutoSetup } from './lib/autosetup.js';
@@ -616,10 +621,11 @@ export function apply(ctx, config = {}) {
           scrcpyBitrate: cfg.scrcpyBitrate || 6_000_000,
           scrcpyMaxFps: cfg.scrcpyMaxFps || 60,
           idleTimeoutMs: cfg.instanceIdleMs || 15 * 60 * 1000,
-          leaseTtlMs: cfg.leaseTtlMs || 30 * 60 * 1000,
-          leaseReservationTtlMs: cfg.leaseReservationTtlMs || undefined,
-          // Dedicated (conversation/project) leases survive a plugin/DSH restart.
+          bindTtlMs: cfg.bindTtlMs || DEFAULT_BIND_TTL_MS,
+          orphanTtlMs: cfg.orphanTtlMs || DEFAULT_ORPHAN_TTL_MS,
+          // The legacy leases.json is migrated into bindings.json on startup.
           leasesFile: path.join(dataRoot, '.apk-vm', 'leases.json'),
+          bindingsFile: path.join(dataRoot, '.apk-vm', 'bindings.json'),
           dnsServers: Array.isArray(cfg.dnsServers) ? cfg.dnsServers.map(String) : undefined,
           networkMode: cfg.networkMode || undefined,
           tcpdumpPath: cfg.tcpdumpPath || undefined,
@@ -1950,7 +1956,7 @@ export function apply(ctx, config = {}) {
         nativeBridge: status.identity ? status.identity.nativeBridge || null : null,
       },
       client: lastClientReport,
-      owner: instanceManager ? instanceManager.ownerInfo('default') : null,
+      binding: instanceManager ? instanceManager.ownerInfo('default') : null,
       instances: [
         {
           id: 'default',
@@ -1962,10 +1968,7 @@ export function apply(ctx, config = {}) {
           serial: status.serial || null,
           root: status.root === true,
           apk: snapshotApk(),
-          owner: instanceManager ? instanceManager.defaultOwner : null,
-          ownerInfo: instanceManager ? instanceManager.ownerInfo('default') : null,
-          ownerLabel: instanceManager && instanceManager.ownerInfo('default') ? instanceManager.ownerInfo('default').label : null,
-          scope: instanceManager && instanceManager.ownerInfo('default') ? instanceManager.ownerInfo('default').scope : null,
+          binding: instanceManager ? instanceManager.ownerInfo('default') : null,
           lastUsedAt: null,
           idleMs: null,
           videoClients: null,
@@ -2092,65 +2095,97 @@ export function apply(ctx, config = {}) {
       return address === '127.0.0.1' || address === '::1' || address.startsWith('::ffff:127.');
     }
 
+    function requestSessionId(req) {
+      const header = req.headers && (req.headers['x-apk-vm-session'] || req.headers['X-Apk-Vm-Session']);
+      const query = requestQuery(req);
+      return normalizeSessionId(header || query.get('session') || '');
+    }
+
+    function isLocalAdmin(req) {
+      return isLoopbackRequest(req) && String((req.headers && req.headers['x-apk-vm-role']) || '') === 'admin';
+    }
+
     function httpOwnerFromRequest(req) {
-      const values = ownerFromHttp(req.headers || {}, requestQuery(req));
-      if (!values) return null;
-      const owner = instanceManager.ownerFor(values);
-      // Admin is a local-panel privilege only. A remote/forwarded request may
-      // still identify itself, but it is downgraded to a normal owner.
-      if (owner.role === 'admin' && !isLoopbackRequest(req)) owner.role = 'user';
-      return owner;
+      const sessionId = requestSessionId(req);
+      if (!sessionId) return null;
+      return {
+        key: sessionId,
+        sessionId,
+        scope: 'session',
+        workspace: null,
+        label: sessionId,
+        role: isLocalAdmin(req) ? 'admin' : 'user',
+        source: 'http',
+      };
+    }
+
+    function takeoverRequested(req) {
+      const header = String((req.headers && (req.headers['x-apk-vm-takeover'] || req.headers['X-Apk-Vm-Takeover'])) || '').toLowerCase();
+      const query = requestQuery(req);
+      const value = String(header || query.get('takeover') || '').toLowerCase();
+      return value === '1' || value === 'true' || value === 'yes' || value === 'on';
+    }
+
+    function sendBindingFailure(res, error) {
+      if (error && error.name === 'BindingError') {
+        sendJson(res, error.status || 409, { ok: false, code: error.code, error: error.message, binding: error.binding || null });
+        return;
+      }
+      sendJson(res, 400, { ok: false, error: error && error.message ? error.message : String(error) });
     }
 
     function assertHttpOwner(req, res, instanceId = 'default') {
       if (!instanceManager) return true;
-      const lease = instanceManager.ownerInfo(instanceId);
+      if (req.method === 'GET' || req.method === 'HEAD') return true;
       const incoming = httpOwnerFromRequest(req);
-      const mutating = req.method !== 'GET' && req.method !== 'HEAD';
-      const takeover = takeoverFromHttp(req.headers || {}, requestQuery(req));
-      const access = checkOwnerAccess(lease, incoming, instanceId, { mutating, takeover, lockMode: lockEnforcement });
-      if (!access.ok) {
-        sendJson(res, access.status || 409, {
-          ok: false,
-          error: access.error,
-          code: access.code || 'vm-busy',
-          owner: access.owner || lease,
-          reserved: access.reserved === true,
-          reservedUntil: access.reservedUntil || null,
-        });
-        return false;
-      }
-      if (access.takeover) {
-        try {
-          const result = instanceManager.claimOwner(instanceId, incoming, { force: true });
-          recordOwnershipAction('takeover', instanceId, incoming, result.previous || lease);
-          return true;
-        } catch (error) {
-          sendJson(res, error.status === 409 ? 409 : 400, {
-            ok: false,
-            error: error.message,
-            code: error.code || null,
-            owner: error.owner || null,
-          });
+      let binding = instanceManager.ownerInfo(instanceId);
+      if (binding && binding.kind === 'shared') return true;
+      if (!binding) {
+        if (!incoming) {
+          sendJson(res, 409, { ok: false, code: 'vm-expired', error: `VM ${instanceId} is not bound; send x-apk-vm-session to bind it`, binding: null });
           return false;
         }
-      }
-      if (access.autoClaim) {
         try {
           instanceManager.claimOwner(instanceId, incoming);
+          if (instanceId === 'default') instanceManager.noteSharedActivity();
+          return true;
         } catch (error) {
-          sendJson(res, error.status === 409 ? 409 : 400, {
-            ok: false,
-            error: error.message,
-            code: error.code || null,
-            owner: error.owner || null,
-          });
+          sendBindingFailure(res, error);
           return false;
         }
       }
-      if (access.touch) instanceManager.touchOwner(instanceId, incoming.key);
-      if (mutating && instanceId === 'default') instanceManager.noteSharedActivity();
-      return true;
+      if (incoming && binding.ownerId === incoming.key) {
+        instanceManager.touchOwner(instanceId, incoming.key);
+        if (instanceId === 'default') instanceManager.noteSharedActivity();
+        return true;
+      }
+      // A hard lock is checked before any takeover: an explicit takeover header must never
+      // break a lock. lockEnforcement=agents lets the local (loopback admin) panel operate.
+      const lockBlocks = binding.locked === true
+        && lockEnforcement !== 'off'
+        && !(lockEnforcement === 'agents' && isLocalAdmin(req));
+      if (lockBlocks) {
+        sendBindingFailure(res, new BindingError(instanceId, 'vm-locked', `VM ${instanceId} is locked by ${binding.label}; unlock it first`, binding));
+        return false;
+      }
+      if (takeoverRequested(req)) {
+        try {
+          if (!incoming) throw new Error('takeover requires x-apk-vm-session');
+          instanceManager.claimOwner(instanceId, incoming, { force: true });
+          recordOwnershipAction('takeover', instanceId, incoming, binding || null);
+          if (instanceId === 'default') instanceManager.noteSharedActivity();
+          return true;
+        } catch (error) {
+          sendBindingFailure(res, error);
+          return false;
+        }
+      }
+      if (binding.kind === 'orphan') {
+        sendBindingFailure(res, new BindingError(instanceId, 'vm-expired', `VM ${instanceId} was released and is waiting for cleanup; bind it again to resume it`, binding));
+        return false;
+      }
+      sendBindingFailure(res, new BindingError(instanceId, 'vm-bound', `VM ${instanceId} is bound to ${binding.label}; pass x-apk-vm-takeover: 1 to take it over`, binding));
+      return false;
     }
 
     // Mutating panel/HTTP routes whose requests are journaled as user activity.
@@ -2162,6 +2197,7 @@ export function apply(ctx, config = {}) {
       '/apk-vm/ui-test',
       '/apk-vm/setup',
       '/apk-vm/ownership',
+      '/apk-vm/bindings',
       '/apk-vm/instances',
       '/apk-vm/avds',
       '/apk-vm/avd',
@@ -3075,9 +3111,9 @@ export function apply(ctx, config = {}) {
       sendError(res, 400, `unsupported setup action: ${action || '(missing)'}`);
     });
 
-    register('/apk-vm/ownership', async (req, res) => {
+    const handleBindingsRequest = async (req, res) => {
       if (!instanceManager) {
-        sendError(res, 503, 'multi-instance support is disabled');
+        sendJson(res, 503, { ok: false, error: 'multi-instance support is disabled; bindings are unavailable' });
         return;
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
@@ -3086,67 +3122,76 @@ export function apply(ctx, config = {}) {
         sendJson(res, 200, {
           ok: true,
           instanceId,
-          owner: instanceManager.ownerInfo(instanceId),
+          current: instanceManager.ownerInfo(instanceId),
           default: instanceManager.ownerInfo('default'),
-          owners: instanceManager.ownerList(),
+          bindings: instanceManager.ownerList(),
         });
         return;
       }
       if (req.method !== 'POST') {
-        sendError(res, 405, 'GET or POST only');
+        sendJson(res, 405, { ok: false, error: 'GET or POST only' });
         return;
       }
-      const body = await readJsonBody(req);
-      const action = String(body.action || 'status').toLowerCase();
-      const instanceId = String(body.instanceId || body.id || 'default');
-      const owner = instanceManager.ownerFor({
-        key: body.ownerKey || body.key || (body.owner && body.owner.key) || undefined,
-        scope: body.ownerScope || body.scope || (body.owner && body.owner.scope) || 'shared',
-        sessionId: body.sessionId || (body.owner && body.owner.sessionId) || null,
-        workspace: body.workspace || (body.owner && body.owner.workspace) || null,
-        label: body.ownerLabel || body.label || (body.owner && body.owner.label) || '桌面面板',
-        role: body.role || body.ownerRole || (body.owner && body.owner.role) || 'user',
-        source: 'panel',
-      });
+      let body = {};
       try {
-        if (action === 'claim') {
-          const result = instanceManager.claimOwner(instanceId, owner, { force: body.force === true });
-          recordOwnershipAction(result.previous ? 'takeover' : 'claim', instanceId, owner, result.previous || null);
-          sendJson(res, 200, { ok: true, instanceId, ...result });
+        body = await readJsonBody(req);
+      } catch {
+        body = {};
+      }
+      const action = String(body.action || 'bind').toLowerCase();
+      const instanceId = String(body.instanceId || body.id || requestQuery(req).get('instanceId') || 'default');
+      const sessionId = normalizeSessionId(body.sessionId || requestSessionId(req) || '');
+      const owner = sessionId
+        ? {
+            key: sessionId,
+            sessionId,
+            scope: 'session',
+            label: body.ownerLabel || body.label || sessionId,
+            role: isLocalAdmin(req) ? 'admin' : 'user',
+            source: 'panel',
+          }
+        : null;
+      const force = body.force === true || takeoverRequested(req);
+      try {
+        if (action === 'bind' || action === 'claim') {
+          if (!owner) throw new BindingError(instanceId, 'vm-expired', 'bind requires a session id (x-apk-vm-session)');
+          const result = instanceManager.claimOwner(instanceId, owner, { force });
+          recordOwnershipAction(result.previous ? 'takeover' : 'bind', instanceId, owner, result.previous || null);
+          sendJson(res, 200, { ok: true, value: { action: 'bind', instanceId, binding: instanceManager.ownerInfo(instanceId), previous: result.previous || null } });
           return;
         }
         if (action === 'release') {
-          const released = instanceManager.releaseOwner(instanceId, owner, { force: body.force === true });
+          const released = instanceManager.releaseOwner(instanceId, owner, { force: force || isLocalAdmin(req) });
           recordOwnershipAction('release', instanceId, owner, released || null);
-          sendJson(res, 200, { ok: true, instanceId, released });
+          sendJson(res, 200, { ok: true, value: { action: 'release', instanceId, binding: null, previous: released || null } });
           return;
         }
-        if (action === 'touch') {
-          sendJson(res, 200, { ok: true, owner: instanceManager.touchOwner(instanceId, owner.key) });
+        if (action === 'takeover') {
+          if (!owner) throw new BindingError(instanceId, 'vm-bound', 'takeover requires a session id (x-apk-vm-session)');
+          const result = instanceManager.claimOwner(instanceId, owner, { force: true });
+          recordOwnershipAction('takeover', instanceId, owner, result.previous || null);
+          sendJson(res, 200, { ok: true, value: { action: 'takeover', instanceId, binding: instanceManager.ownerInfo(instanceId), previous: result.previous || null } });
           return;
         }
         if (action === 'lock') {
-          const locked = instanceManager.lockOwner(instanceId, owner, { force: false });
-          recordOwnershipAction('lock', instanceId, owner, locked);
-          sendJson(res, 200, { ok: true, instanceId, owner: locked });
+          instanceManager.lockOwner(instanceId, owner, { force: false });
+          recordOwnershipAction('lock', instanceId, owner, instanceManager.ownerInfo(instanceId));
+          sendJson(res, 200, { ok: true, value: { action: 'lock', instanceId, binding: instanceManager.ownerInfo(instanceId) } });
           return;
         }
         if (action === 'unlock') {
-          const admin = String((req.headers && req.headers['x-apk-vm-role']) || '') === 'admin' && isLoopbackRequest(req);
-          const unlocked = instanceManager.unlockOwner(instanceId, owner, { force: admin && body.force === true });
-          recordOwnershipAction('unlock', instanceId, owner, unlocked);
-          sendJson(res, 200, { ok: true, instanceId, owner: unlocked });
+          instanceManager.unlockOwner(instanceId, owner, { force: isLocalAdmin(req) });
+          recordOwnershipAction('unlock', instanceId, owner, instanceManager.ownerInfo(instanceId));
+          sendJson(res, 200, { ok: true, value: { action: 'unlock', instanceId, binding: instanceManager.ownerInfo(instanceId) } });
           return;
         }
-        sendJson(res, 200, {
-          ok: true,
-          default: instanceManager.ownerInfo('default'),
-          owners: instanceManager.ownerList(),
-        });
+        sendJson(res, 400, { ok: false, error: `unsupported bindings action: ${action}` });
       } catch (error) {
-        sendError(res, error.status === 409 ? 409 : 400, error.message);
+        sendBindingFailure(res, error);
       }
-    });
+    };
+    register('/apk-vm/bindings', handleBindingsRequest);
+    register('/apk-vm/ownership', handleBindingsRequest);
 
     register('/apk-vm/instances', async (req, res) => {
       if (!instanceManager) {
@@ -3179,8 +3224,7 @@ export function apply(ctx, config = {}) {
               serial: defaultStatus.serial || null,
               root: defaultStatus.root === true,
               apk: snapshotApk(),
-              owner: defaultOwnerInfo ? defaultOwnerInfo.key : null,
-              ownerInfo: defaultOwnerInfo,
+              binding: defaultOwnerInfo,
               lastUsedAt: null,
               idleMs: null,
               videoClients: null,
@@ -3202,17 +3246,17 @@ export function apply(ctx, config = {}) {
           }
           const instance = await instanceManager.create({ name: body.name });
           registerInstanceRoutes?.(instance.id);
-          const owner = body.ownerKey || body.ownerScope
-            ? instanceManager.ownerFor({
-                key: body.ownerKey || undefined,
-                scope: body.ownerScope || body.scope || 'shared',
-                sessionId: body.sessionId || null,
-                workspace: body.workspace || null,
-                label: body.ownerLabel || body.label || 'panel',
-                source: 'panel',
-              })
-            : null;
-          if (owner) instanceManager.claimOwner(instance.id, owner, { force: body.force === true });
+          const sessionId = normalizeSessionId(body.sessionId || requestSessionId(req) || '');
+          if (sessionId) {
+            instanceManager.claimOwner(instance.id, {
+              key: sessionId,
+              sessionId,
+              scope: 'session',
+              label: body.ownerLabel || body.label || sessionId,
+              role: isLocalAdmin(req) ? 'admin' : 'user',
+              source: 'panel',
+            }, { force: body.force === true });
+          }
           if (body.start === true) void instance.start();
           sendJson(res, 201, {
             ok: true,
@@ -3223,8 +3267,7 @@ export function apply(ctx, config = {}) {
               port: instance.port,
               state: instance.vm.state,
               serial: instance.vm._serialActive || null,
-              owner: owner ? owner.key : null,
-              ownerInfo: owner ? instanceManager.ownerInfo(instance.id) : null,
+              binding: instanceManager.ownerInfo(instance.id),
             },
             maxInstances: instanceManager.maxInstances,
           });
@@ -5380,15 +5423,21 @@ export function apply(ctx, config = {}) {
   function toolOwnerContext(args, exec) {
     const session = exec && exec.agent ? exec.agent.session : null;
     const header = session && session.header ? session.header : {};
-    const sessionId = header.id || header.sessionId || (session && session.id) ||
-      (exec && (exec.sessionId || exec.agentId || (exec.agent && exec.agent.id))) || null;
-    const workspace = header.cwd || (exec && exec.agent && exec.agent.cwd) ||
-      (exec && exec.cwd) || null;
+    const sessionId = normalizeSessionId(
+      header.id || header.sessionId || (session && session.id) ||
+      (exec && (exec.sessionId || exec.agentId || (exec.agent && exec.agent.id))) || '',
+    );
+    const workspace = header.cwd || (exec && exec.agent && exec.agent.cwd) || (exec && exec.cwd) || null;
+    if (!sessionId) {
+      return { key: SHARED_OWNER_ID, sessionId: null, scope: 'shared', workspace, label: 'shared', role: 'user', source: 'tool' };
+    }
     return {
-      scope: normalizeScope((args && (args.ownerScope || args.owner_scope)) || OWNER_SCOPE.SHARED),
+      key: sessionId,
       sessionId,
+      scope: 'session',
       workspace,
-      label: (args && (args.ownerLabel || args.owner_label)) || null,
+      label: (args && (args.ownerLabel || args.owner_label)) || sessionId,
+      role: 'user',
       source: 'tool',
     };
   }
@@ -5400,8 +5449,6 @@ export function apply(ctx, config = {}) {
   async function resolveToolApi(args, exec) {
     const requested = String((args && args.instance) || '').trim();
     const action = String((args && args.action) || '');
-    // Ownership inspection/list is intentionally read-only: an Agent must be
-    // able to see why a VM is busy without claiming or forcing it.
     if (action === 'owner_status' || action === 'list_instances') {
       if (requested && requested !== 'default') {
         if (!instanceManager) throw new Error('multi-instance support is disabled');
@@ -5414,21 +5461,36 @@ export function apply(ctx, config = {}) {
     const owner = toolOwnerContext(args, exec);
     const force = ownerTakeoverRequested(args);
     const previousDefaultOwner = instanceManager ? instanceManager.ownerInfo('default') : null;
-    // A locked VM refuses every mutating tool call from a different owner, even
-    // when the call resolves through a saved agent mapping or ownerForce.
-    const assertUnlocked = (id) => {
-      if (!instanceManager || !instanceManager.leaseBook) return;
-      if (lockEnforcement === 'off') return;
-      const lease = instanceManager.leaseBook.get(id);
-      if (lease && lease.locked === true && lease.key !== owner.key) {
-        throw new VmLeaseConflict(id, lease);
+    const assertBinding = (id) => {
+      if (!instanceManager || lockEnforcement === 'off') return;
+      const binding = instanceManager.ownerInfo(id);
+      if (!binding) return;
+      if (binding.kind === 'shared') return;
+      if (owner.key && binding.ownerId === owner.key) return;
+      if (binding.locked) {
+        throw new BindingError(id, 'vm-locked', `VM ${id} is locked by ${binding.label}; unlock it first`, binding);
       }
+      if (binding.kind === 'orphan') {
+        throw new BindingError(id, 'vm-expired', `VM ${id} was released and is waiting for cleanup; bind it again to resume it`, binding);
+      }
+      throw new BindingError(id, 'vm-bound', `VM ${id} is bound to ${binding.label}; pass force:true to take it over`, binding);
     };
+    const claimInstance = (id) => {
+      const claim = instanceManager ? instanceManager.claimOwner(id, owner, { force }) : null;
+      if (claim && claim.previous) recordOwnershipAction('takeover', id, owner, claim.previous);
+      return claim;
+    };
+    const defaultBinding = instanceManager ? instanceManager.ownerInfo('default') : null;
     if (requested) {
       if (requested === 'default') {
-        const claim = instanceManager ? instanceManager.claimOwner('default', owner, { force }) : null;
-        if (claim && claim.previous) recordOwnershipAction('takeover', 'default', owner, claim.previous);
-        assertUnlocked('default');
+        if (!defaultBinding) {
+          claimInstance('default');
+        } else if (owner.key && defaultBinding.ownerId === owner.key) {
+          instanceManager.touchOwner('default', owner.key);
+        } else if (defaultBinding.kind !== 'shared') {
+          claimInstance('default');
+        }
+        assertBinding('default');
         const api = defaultToolApi();
         if (exec && exec.agent) void restoreSharedDesktop(api, owner, previousDefaultOwner);
         return api;
@@ -5436,14 +5498,13 @@ export function apply(ctx, config = {}) {
       if (!instanceManager) throw new Error('multi-instance support is disabled');
       const instance = instanceManager.get(requested);
       if (!instance) throw new Error(`unknown apk_vm instance: ${requested}`);
-      const claim = instanceManager.claimOwner(instance.id, owner, { force });
-      if (claim && claim.previous) recordOwnershipAction('takeover', instance.id, owner, claim.previous);
-      assertUnlocked(instance.id);
+      claimInstance(instance.id);
+      assertBinding(instance.id);
       return extraToolApi(instance);
     }
     if (instanceManager && exec && (exec.agent || owner.sessionId)) {
       const assigned = await instanceManager.forOwner(owner, { force });
-      assertUnlocked(assigned && assigned.default === true ? 'default' : assigned && assigned.id);
+      assertBinding(assigned && assigned.default === true ? 'default' : assigned && assigned.id);
       if (assigned && assigned.default === true) {
         const api = defaultToolApi();
         if (exec && exec.agent) void restoreSharedDesktop(api, owner, previousDefaultOwner);
@@ -5452,7 +5513,7 @@ export function apply(ctx, config = {}) {
       if (assigned && assigned.id) registerInstanceRoutes?.(assigned.id);
       return extraToolApi(assigned);
     }
-    assertUnlocked('default');
+    assertBinding('default');
     return defaultToolApi();
   }
 
@@ -5820,7 +5881,7 @@ export function apply(ctx, config = {}) {
       'WebView actions use Chrome DevTools Protocol (CDP): webview list|eval|click|wait_for|insert_text over the app WebView. ' +
       'tap_selector clicks a DOM selector through CDP so CSS/dpr/status-bar math is not needed; type_text injects UTF-8 (including Chinese) through the scrcpy control stream. ' +
       'App-operation Skills use a persisted Control Codebook (stable codes such as LOGIN_BTN or A01) instead of raw coordinates; record once with skill_start + control_* then replay with skill_run to reach a page quickly. ' +
-      'VM ownership: pass ownerScope=conversation or project to use a dedicated VM for this session/project; shared is the default. Dedicated reservations are persisted (<profile>/.apk-vm/leases.json) and survive plugin restarts; other owners must use ownerForce=true (alias force=true) to take one over. owner_status / claim_vm / release_vm inspect or change the current lease. lock_vm / unlock_vm turn a lease into a hard lock: while locked, every mutating request from another agent or the panel is rejected with vm-locked (ownerForce cannot steal a locked VM); only the lock owner can control it, and a local admin can force an unlock from the panel. A VM owned by another conversation is never taken silently: the tool returns a vm-busy error unless ownerForce=true (explicit takeover). ' +
+      'VM bindings: each extra VM is bound to exactly one conversation session, while the default VM is shared until a session binds it. The tool binds the calling session automatically. owner_status / claim_vm / release_vm inspect or change the binding, and lock_vm / unlock_vm turn it into a hard lock: while locked, every mutating request from another agent or the panel is rejected with vm-locked and ownerForce cannot steal it; only the lock owner can control it (a local admin can force-unlock from the panel). Conflicts return structured codes: vm-bound (another session holds the VM; pass force=true to take it over), vm-locked (unlock first), vm-expired (the previous binding expired; retry to bind again). Please use the guide action for the full model. ' +
       'Multi-instance: pass `instance` to target an isolated VM; omit it to use the calling Agent\'s ' +
       'assigned instance (first Agent gets the default VM, later Agents get isolated instances). ' +
       'Use shell for low-level Android commands, logcat for logs, ' +
@@ -5829,7 +5890,7 @@ export function apply(ctx, config = {}) {
       'rotate to lock orientation, ui_dump for the accessibility tree, record for a short MP4, perf for CPU/memory. ' +
       'Call action=guide to read the full agent playbook (docs/AGENTS.md) — it returns the Markdown itself: recommended workflow, coordinates/dpr, WebView and instance usage, and error handling. ' +
       'The first apk_vm call in a new conversation returns this guide once (forced onboarding) and executes nothing: read it, then repeat your call. ' +
-      'The shared default VM is short-lived and shared by every conversation: for long-lived debugging claim a dedicated VM (ownerScope=conversation or project, or create_instance) instead of holding the shared one, and expect the guest to be reset to its home screen when another conversation enters it.',
+      'The shared default VM is reused by every conversation until a session binds it: for long-lived debugging create_instance a dedicated VM instead of holding the shared one, and expect the guest to be reset to its home screen when another session takes it over.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -5839,10 +5900,9 @@ export function apply(ctx, config = {}) {
           description: TOOL_ACTIONS.join('|'),
         },
         instance: { type: 'string', description: 'Target VM instance id (default or an extra instance from list_instances). Omit for the calling Agent\'s assigned instance.' },
-        ownerScope: { type: 'string', enum: ['shared', 'conversation', 'project'], description: 'VM ownership scope: shared (default), conversation (dedicated per DSH session), or project (dedicated per workspace).' },
-        ownerLabel: { type: 'string', description: 'Optional human-readable owner label shown in the VM panel.' },
-        ownerForce: { type: 'boolean', description: 'Explicitly take over a VM owned/reserved by another conversation/project (default false; conflicts return vm-busy). force is accepted as an alias. Does not override a locked VM (vm-locked).' },
-        force: { type: 'boolean', description: 'Alias for ownerForce: explicitly take over a VM reserved by another conversation/project. Does not override a locked VM (vm-locked).' },
+            ownerLabel: { type: 'string', description: 'Optional human-readable owner label shown in the VM panel.' },
+        ownerForce: { type: 'boolean', description: 'Explicitly take over a VM bound to another conversation session (default false; conflicts return vm-bound). force is accepted as an alias. Does not override a locked VM (vm-locked).' },
+        force: { type: 'boolean', description: 'Alias for ownerForce: explicitly take over a VM bound to another conversation session. Does not override a locked VM (vm-locked).' },
         instanceName: { type: 'string', description: 'create_instance: optional name for the new isolated instance.' },
         start: { type: 'boolean', description: 'create_instance: start the new instance immediately when true.' },
         command: { type: 'string', description: 'Shell command for action=shell.' },
@@ -6024,7 +6084,7 @@ export function apply(ctx, config = {}) {
               ok: true,
               summary:
                 markdown +
-                `\n\n---\n**One-time onboarding:** this guide was returned because this is the first apk_vm call in conversation \`${sessionId}\`; it is now marked as read. Your \`${action}\` call was not executed — repeat it to continue. The shared default VM is a short-lived shared device: for long-lived debugging claim a dedicated VM (ownerScope=conversation or create_instance).`,
+                `\n\n---\n**One-time onboarding:** this guide was returned because this is the first apk_vm call in conversation \`${sessionId}\`; it is now marked as read. Your \`${action}\` call was not executed — repeat it to continue. The shared default VM is reused by every conversation until a session binds it: for long-lived debugging create_instance a dedicated VM.`,
               result: {
                 guideRequired: true,
                 guidePath: 'docs/AGENTS.md',
@@ -6069,16 +6129,13 @@ export function apply(ctx, config = {}) {
             state: defaultStatus.state,
             serial: defaultStatus.serial || null,
             root: defaultStatus.root === true,
-            owner: instanceManager ? instanceManager.defaultOwner : null,
-            ownerInfo: defaultOwnerInfo,
-            ownerLabel: defaultOwnerInfo ? defaultOwnerInfo.label : null,
-            scope: defaultOwnerInfo ? defaultOwnerInfo.scope : null,
+            binding: defaultOwnerInfo,
           },
           ...(instanceManager ? instanceManager.list() : []),
         ];
         return {
           ok: true,
-          summary: instances.map((entry) => `${entry.name || entry.id}:${entry.state}${entry.serial ? '@' + entry.serial : ''}${entry.ownerInfo ? ' owned:' + entry.ownerInfo.label : ''}`).join(', '),
+          summary: instances.map((entry) => `${entry.name || entry.id}:${entry.state}${entry.serial ? '@' + entry.serial : ''}${entry.binding ? ' bound:' + entry.binding.label : ''}`).join(', '),
           result: { instances, maxInstances: instanceManager ? instanceManager.maxInstances : 1 },
         };
       }
@@ -6086,16 +6143,14 @@ export function apply(ctx, config = {}) {
         if (!instanceManager) throw new Error('multi-instance support is disabled');
         const instance = await instanceManager.create({ name: args.instanceName || args.name });
         registerInstanceRoutes?.(instance.id);
-        if (args.ownerScope) {
-          const owner = toolOwnerContext(args, exec);
-          instanceManager.claimOwner(instance.id, owner, { force: ownerTakeoverRequested(args) });
-        }
+        const owner = toolOwnerContext(args, exec);
+        if (owner.sessionId) instanceManager.claimOwner(instance.id, owner, { force: ownerTakeoverRequested(args) });
         if (args.start === true) void instance.start();
-        const ownerInfo = instanceManager.ownerInfo(instance.id);
+        const binding = instanceManager.ownerInfo(instance.id);
         return {
           ok: true,
-          summary: `created instance ${instance.id} (avd=${instance.avdName}, port=${instance.port})${ownerInfo ? ' for ' + ownerInfo.label : ''}`,
-          result: { id: instance.id, avdName: instance.avdName, port: instance.port, owner: ownerInfo },
+          summary: `created instance ${instance.id} (avd=${instance.avdName}, port=${instance.port})${binding ? ' bound to ' + binding.label : ''}`,
+          result: { id: instance.id, avdName: instance.avdName, port: instance.port, binding },
         };
       }
       if (action === 'rename_instance') {
@@ -6192,12 +6247,13 @@ export function apply(ctx, config = {}) {
       }
       if (action === 'owner_status') {
         if (!instanceManager) throw new Error('multi-instance support is disabled');
+        const bindings = instanceManager.ownerList();
         return {
           ok: true,
-          summary: instanceManager.ownerList().length
-            ? instanceManager.ownerList().map((entry) => `${entry.id}:${entry.label}`).join(', ')
-            : 'no VM leases',
-          result: { default: instanceManager.ownerInfo('default'), owners: instanceManager.ownerList() },
+          summary: bindings.length
+            ? bindings.map((entry) => `${entry.id}:${entry.label}`).join(', ')
+            : 'no VM bindings',
+          result: { default: instanceManager.ownerInfo('default'), bindings },
         };
       }
       if (action === 'claim_vm') {
@@ -6205,12 +6261,14 @@ export function apply(ctx, config = {}) {
         const id = String(args.instance || 'default');
         if (id !== 'default' && !instanceManager.get(id)) throw new Error(`unknown instance: ${id}`);
         const owner = toolOwnerContext(args, exec);
+        if (id !== 'default' && !owner.sessionId) throw new Error('claim_vm for an extra instance requires a conversation session');
         const result = instanceManager.claimOwner(id, owner, { force: ownerTakeoverRequested(args) });
         if (result.previous) recordOwnershipAction('takeover', id, owner, result.previous);
+        const binding = instanceManager.ownerInfo(id);
         return {
           ok: true,
-          summary: `claimed ${id} for ${result.lease.label}${result.previous ? ` (took over from ${result.previous.label})` : ''}`,
-          result: { instanceId: id, ...result },
+          summary: `claimed ${id} for ${(binding && binding.label) || owner.label}${result.previous ? ` (took over from ${result.previous.label})` : ''}`,
+          result: { instanceId: id, binding, previous: result.previous || null },
         };
       }
       if (action === 'release_vm') {
@@ -6222,7 +6280,7 @@ export function apply(ctx, config = {}) {
         if (released) recordOwnershipAction('release', id, owner, released);
         return {
           ok: true,
-          summary: released ? `released ${id} (was ${released.label})` : `${id} is not leased`,
+          summary: released ? `released ${id} (was ${released.label || released.key})` : `${id} is not bound`,
           result: { instanceId: id, released },
         };
       }
@@ -6232,12 +6290,13 @@ export function apply(ctx, config = {}) {
         const id = String(args.instance || 'default');
         if (id !== 'default' && !instanceManager.get(id)) throw new Error(`unknown instance: ${id}`);
         const owner = toolOwnerContext(args, exec);
-        const locked = instanceManager.lockOwner(id, owner, { force: false });
+        instanceManager.lockOwner(id, owner, { force: false });
+        const locked = instanceManager.ownerInfo(id);
         recordOwnershipAction('lock', id, owner, locked);
         return {
           ok: true,
-          summary: `locked ${id} for ${locked.label}; other agents and users are blocked until unlock_vm`,
-          result: { instanceId: id, owner: locked },
+          summary: `locked ${id} for ${(locked && locked.label) || owner.label}; other agents and users are blocked until unlock_vm`,
+          result: { instanceId: id, binding: locked },
         };
       }
       if (action === 'unlock_vm') {
@@ -6246,12 +6305,13 @@ export function apply(ctx, config = {}) {
         const id = String(args.instance || 'default');
         if (id !== 'default' && !instanceManager.get(id)) throw new Error(`unknown instance: ${id}`);
         const owner = toolOwnerContext(args, exec);
-        const unlocked = instanceManager.unlockOwner(id, owner, { force: false });
+        instanceManager.unlockOwner(id, owner, { force: false });
+        const unlocked = instanceManager.ownerInfo(id);
         recordOwnershipAction('unlock', id, owner, unlocked);
         return {
           ok: true,
-          summary: `unlocked ${id}${unlocked ? ` (was locked by ${unlocked.label})` : ''}`,
-          result: { instanceId: id, owner: unlocked },
+          summary: `unlocked ${id}${unlocked && unlocked.locked ? '' : ' (already unlocked)'}`,
+          result: { instanceId: id, binding: unlocked },
         };
       }
 

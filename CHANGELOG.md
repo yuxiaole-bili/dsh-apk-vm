@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.15.0 — 2026-11-30
+
+### Breaking
+
+- **The owner/lease/scope model is replaced by session bindings.** A VM has at most one binding:
+  the DSH session driving it, or the resident `shared` default. `vm-busy`/`vm-takeover-required` are
+  replaced by `vm-bound`/`vm-locked`/`vm-expired`; the `ownerScope` tool option and the panel scope
+  selector are gone. `owner_status` / `claim_vm` / `release_vm` keep their names but now report and
+  manage bindings, and the HTTP surface is `GET|POST /apk-vm/bindings` (`/apk-vm/ownership` is an
+  alias). Clients send `x-apk-vm-session`; loopback clients may keep `x-apk-vm-role: admin`.
+
+### Added
+
+- Bindings persist in `<profile>/.apk-vm/bindings.json` and are restored on plugin start;
+  `<profile>/.apk-vm/leases.json` is migrated once and renamed `leases.json.migrated-v1`.
+- A 30-minute binding TTL (`bindTtlMs`) renewed by use; extra instances that lose their binding
+  become orphans, are stopped, and are reclaimed after `orphanTtlMs` (2 h by default).
+- Panel binding card (shared / this conversation / another session) with Claim / Release /
+  Take over; conflicts render per-code messages and every binding change is journaled.
+
+### Changed
+
+- `lock_vm`/`unlock_vm` lock the binding; `vm-locked` now takes precedence over takeover.
+- The default VM is shared until a session binds it (previously: first-come lease semantics).
+
 ## 0.14.2 — 2026-11-29
 
 ### Added

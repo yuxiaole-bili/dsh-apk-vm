@@ -229,6 +229,12 @@ const requiredKeys = [
   'apk.current', 'a11y.refresh', 'a11y.retry', 'action.dismiss',
   'upload.button', 'upload.drop', 'upload.detail', 'setup.title', 'setup.ok', 'setup.missing',
   'debug.ui', 'debug.perf', 'debug.record', 'debug.rotate', 'debug.screenshot',
+  'binding.title', 'binding.current', 'binding.owner', 'binding.none', 'binding.ownerSelf', 'binding.shared',
+  'binding.expires', 'binding.locked', 'binding.takeover', 'binding.lock', 'binding.unlock', 'binding.release',
+  'binding.resume', 'binding.rebind', 'binding.bind', 'binding.orphan', 'binding.orphanShort', 'binding.remaining',
+  'binding.conflictBound', 'binding.conflictLocked', 'binding.conflictExpired', 'binding.noSession',
+  'binding.takeoverOk', 'binding.bindOk', 'binding.releaseOk', 'binding.lockOk', 'binding.unlockOk',
+  'binding.lockHint', 'binding.lockOff', 'binding.lockAgentsOnly', 'binding.lockUserOnly', 'binding.admin',
 ];
 requiredKeys.forEach(function (key) {
   check(
@@ -236,6 +242,18 @@ requiredKeys.forEach(function (key) {
     typeof enDict[key] === 'string' && enDict[key].length > 0 && typeof zhDict[key] === 'string' && zhDict[key].length > 0
   );
 });
+check(
+  'legacy owner.* keys are gone',
+  enKeys.filter(function (key) {
+    return key.indexOf('owner.') === 0;
+  }).length === 0 &&
+    zhKeys.filter(function (key) {
+      return key.indexOf('owner.') === 0;
+    }).length === 0,
+  enKeys.filter(function (key) {
+    return key.indexOf('owner.') === 0;
+  }).join(', ')
+);
 
 /* Strip comments before source-pattern scanning (the header documents the
  * contract, and comments must not be mistaken for code). */
@@ -338,10 +356,55 @@ const APK_LIST = {
   ],
 };
 
+const INSTANCES_PAYLOAD = {
+  ok: true,
+  instances: [
+    { id: 'default', name: 'Default VM', state: 'ready', isDefault: true, binding: null },
+    {
+      id: 'frontend',
+      name: 'Frontend',
+      state: 'stopped',
+      binding: {
+        instanceId: 'frontend',
+        kind: 'orphan',
+        ownerId: 'panel-gone',
+        ownerLabel: 'Old panel',
+        since: Date.now() - 3600000,
+        expiresAt: Date.now() + 3600000,
+        locked: false,
+        lockedAt: 0,
+      },
+    },
+  ],
+};
+const BINDINGS_PAYLOAD = { ok: true, instanceId: 'default', current: null, default: null, bindings: [] };
+const OTHER_SESSION_BINDING = {
+  instanceId: 'default',
+  kind: 'session',
+  ownerId: 'session-other',
+  ownerLabel: 'Other session',
+  since: Date.now() - 60000,
+  expiresAt: Date.now() + 1800000,
+  locked: false,
+  lockedAt: 0,
+};
+let bindingConflictMode = false;
+let actionConflictMode = false;
+
 function jsonResponse(payload) {
   return {
     ok: true,
     status: 200,
+    text: function () {
+      return Promise.resolve(JSON.stringify(payload));
+    },
+  };
+}
+
+function errorResponse(payload, status) {
+  return {
+    ok: false,
+    status: status,
     text: function () {
       return Promise.resolve(JSON.stringify(payload));
     },
@@ -370,7 +433,51 @@ sandbox.fetch = function (url, init) {
   if (target === '/apk-vm/install') {
     return Promise.resolve(jsonResponse({ ok: true, packageName: 'com.demo.app', label: 'Demo App', launched: true }));
   }
-  if (target === '/apk-vm/input') return Promise.resolve(jsonResponse({ ok: true }));
+  if (target === '/apk-vm/input') {
+    if (actionConflictMode) {
+      actionConflictMode = false;
+      return Promise.resolve(
+        errorResponse({ ok: false, code: 'vm-bound', error: 'VM is bound to Other session', binding: OTHER_SESSION_BINDING }, 409)
+      );
+    }
+    return Promise.resolve(jsonResponse({ ok: true }));
+  }
+  if (target === '/apk-vm/instances') return Promise.resolve(jsonResponse(INSTANCES_PAYLOAD));
+  if (target === '/apk-vm/bindings') {
+    const isPost = init && String(init.method || '').toUpperCase() === 'POST';
+    if (isPost) {
+      if (bindingConflictMode) {
+        bindingConflictMode = false;
+        return Promise.resolve(
+          errorResponse({ ok: false, code: 'vm-bound', error: 'VM is bound to Other session', binding: OTHER_SESSION_BINDING }, 409)
+        );
+      }
+      let action = '';
+      let instanceId = 'default';
+      let force = false;
+      try {
+        const parsed = JSON.parse(String(init.body || '{}'));
+        action = String(parsed.action || '');
+        instanceId = String(parsed.instanceId || 'default');
+        force = parsed.force === true;
+      } catch (error) {
+        action = '';
+      }
+      return Promise.resolve(
+        jsonResponse({
+          ok: true,
+          value: {
+            action: action,
+            instanceId: instanceId,
+            binding: action === 'release' ? null : OTHER_SESSION_BINDING,
+            previous: null,
+            force: force,
+          },
+        })
+      );
+    }
+    return Promise.resolve(jsonResponse(BINDINGS_PAYLOAD));
+  }
   return Promise.resolve(jsonResponse({ ok: false, error: 'unexpected route: ' + target }));
 };
 
@@ -584,13 +691,42 @@ const Page = pageElement ? pageElement.type : null;
 
   check('header shows Stop while ready', !!buttonWithText(tree, 'Stop'));
   check(
-    'VM usage card shows claim/release and scope controls',
-    !!buttonWithText(tree, 'Claim') && !!buttonWithText(tree, 'Release') &&
-      lastText.indexOf('VM usage') !== -1 && lastText.indexOf('Scope') !== -1
+    'VM binding card shows the current instance and administrator mode',
+    lastText.indexOf('VM binding') !== -1 &&
+      lastText.indexOf('Current VM: Default VM') !== -1 &&
+      lastText.indexOf('Local administrator') !== -1 &&
+      lastText.indexOf('not bound') !== -1 &&
+      !!buttonWithText(tree, 'Bind')
   );
   check(
-    'VM usage card shows administrator mode',
-    lastText.indexOf('Administrator — can operate every VM') !== -1
+    'instance list marks orphan bindings with a resume action',
+    lastText.indexOf('Released, waiting for reclaim') !== -1 && !!buttonWithText(tree, 'Resume')
+  );
+  /* Resume posts a forced bind so the Host can clear the orphan record. */
+  const resumeButton = buttonWithText(tree, 'Resume');
+  if (resumeButton) resumeButton.props.onClick({ preventDefault: function () {} });
+  await flushAsync();
+  const resumePost = fetchLog
+    .filter(function (entry) {
+      return (
+        entry.url === '/apk-vm/bindings' &&
+        entry.init &&
+        String(entry.init.method || '').toUpperCase() === 'POST' &&
+        String(entry.init.body).indexOf('"action":"bind"') !== -1
+      );
+    })
+    .pop();
+  const resumeBody = resumePost ? String(resumePost.init.body) : '';
+  check(
+    'resuming an orphan posts a forced bind',
+    resumeBody.indexOf('"force":true') !== -1,
+    resumeBody
+  );
+  check(
+    'binding state is fetched from the Host',
+    fetchLog.some(function (entry) {
+      return entry.url === '/apk-vm/bindings';
+    })
   );
   check(
     'toolbar shows Home/Back/Recents/Power',
@@ -610,23 +746,71 @@ const Page = pageElement ? pageElement.type : null;
     !!vmPost && vmPost.init.method === 'POST' && String(vmPost.init.body).indexOf('"action":"stop"') !== -1,
     vmPost && String(vmPost.init.body)
   );
-  const panelOwnerHeader = vmPost && vmPost.init.headers && vmPost.init.headers['x-apk-vm-owner'];
+  const panelSessionHeader = vmPost && vmPost.init.headers && vmPost.init.headers['x-apk-vm-session'];
   const panelRoleHeader = vmPost && vmPost.init.headers && vmPost.init.headers['x-apk-vm-role'];
   check(
-    'mutating requests carry the panel owner header',
-    typeof panelOwnerHeader === 'string' && panelOwnerHeader.indexOf('panel:') === 0,
-    panelOwnerHeader
+    'mutating requests carry the panel session header',
+    typeof panelSessionHeader === 'string' && panelSessionHeader.indexOf('panel-') === 0,
+    panelSessionHeader
   );
+  check('mutating requests carry the administrator role', panelRoleHeader === 'admin', panelRoleHeader);
+  const legacyOwnerHeaders =
+    vmPost && vmPost.init.headers
+      ? ['x-apk-vm-owner', 'x-apk-vm-scope', 'x-apk-vm-label'].filter(function (name) {
+          return Object.prototype.hasOwnProperty.call(vmPost.init.headers, name);
+        })
+      : [];
   check(
-    'mutating requests carry the administrator role',
-    panelRoleHeader === 'admin',
-    panelRoleHeader
+    'mutating requests drop the legacy owner/scope/label headers',
+    legacyOwnerHeaders.length === 0,
+    legacyOwnerHeaders.join(', ')
   );
-  const panelLabelHeader = vmPost && vmPost.init.headers && vmPost.init.headers['x-apk-vm-label'];
+
+  /* Drive: bind while another session holds the VM -> 409 vm-bound conflict bar. */
+  const bindButton = buttonWithText(tree, 'Bind');
+  bindingConflictMode = true;
+  if (bindButton) bindButton.props.onClick({ preventDefault: function () {} });
+  await flushAsync();
+  const settledConflict = await settlePage(runtimeEn, Page, translateFor(enDict));
+  const conflictText = textOf(settledConflict.last);
   check(
-    'panel owner label header is percent-encoded',
-    typeof panelLabelHeader === 'string' && panelLabelHeader.indexOf('%') !== -1,
-    panelLabelHeader
+    '409 vm-bound renders a localized conflict bar',
+    conflictText.indexOf('This VM is bound to Other session') !== -1 &&
+      conflictText.indexOf('take it over to use it') !== -1,
+    conflictText.slice(0, 260)
+  );
+  check('conflict bar offers a take-over action', !!buttonWithText(settledConflict.last, 'Take over'));
+  const takeoverButton = buttonWithText(settledConflict.last, 'Take over');
+  if (takeoverButton) takeoverButton.props.onClick({ preventDefault: function () {} });
+  await flushAsync();
+  const takeoverPost = fetchLog.filter(function (entry) {
+    return (
+      entry.url === '/apk-vm/bindings' &&
+      String(entry.init.method).toUpperCase() === 'POST' &&
+      String(entry.init.body).indexOf('"action":"takeover"') !== -1
+    );
+  })[0];
+  check('take-over posts /apk-vm/bindings action=takeover', !!takeoverPost, takeoverPost && String(takeoverPost.init.body));
+  const settledTaken = await settlePage(runtimeEn, Page, translateFor(enDict));
+  const takenText = textOf(settledTaken.last);
+  check(
+    'successful take-over clears the conflict bar and shows a toast',
+    takenText.indexOf('This VM is bound to Other session') === -1 && takenText.indexOf('Took over the VM binding') !== -1,
+    takenText.slice(0, 220)
+  );
+
+  /* A plain device action rejected with vm-bound must surface the same bar. */
+  actionConflictMode = true;
+  const conflictHomeButton = buttonWithText(settledTaken.last, 'Home');
+  if (conflictHomeButton) conflictHomeButton.props.onClick();
+  await flushAsync();
+  const settledActionConflict = await settlePage(runtimeEn, Page, translateFor(enDict));
+  const actionConflictText = textOf(settledActionConflict.last);
+  check(
+    'device actions rejected with vm-bound also surface the conflict bar',
+    actionConflictText.indexOf('This VM is bound to Other session') !== -1 &&
+      !!buttonWithText(settledActionConflict.last, 'Take over'),
+    actionConflictText.slice(0, 200)
   );
 
   /* Drive: Home key -> POST /apk-vm/input {type:'key', key:'home'} */

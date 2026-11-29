@@ -1,5 +1,22 @@
 # 更新日志（中文）
 
+## 0.15.0 — 2026-11-30
+
+### 破坏性变更
+
+- **所有权/租约/范围模型改为会话绑定。** 每台 VM 至多一个绑定：驱动它的 DSH 会话，或常驻默认 VM 的 `shared` 所有者。`vm-busy`/`vm-takeover-required` 改为 `vm-bound`/`vm-locked`/`vm-expired`；`ownerScope` 工具参数和面板范围选择器已移除。`owner_status` / `claim_vm` / `release_vm` 名称不变但语义改为绑定；HTTP 接口为 `GET|POST /apk-vm/bindings`（`/apk-vm/ownership` 为别名）。客户端发送 `x-apk-vm-session`；loopback 客户端可保留 `x-apk-vm-role: admin`。
+
+### 新增
+
+- 绑定持久化在 `<profile>/.apk-vm/bindings.json`，插件启动时恢复；旧 `leases.json` 自动迁移一次并改名 `leases.json.migrated-v1`。
+- 绑定 TTL 30 分钟（`bindTtlMs`），由使用续期；失去绑定的 extra 实例成为孤儿，被停止并在 `orphanTtlMs`（默认 2 小时）后回收。
+- 面板绑定卡（共享 / 本会话 / 其他会话）与「认领」「释放」「接管」；冲突按错误码显示，所有绑定变更写入活动日志。
+
+### 变更
+
+- `lock_vm`/`unlock_vm` 锁定绑定；`vm-locked` 优先于接管。
+- 默认 VM 在被会话绑定前保持共享（旧行为是首个租约占用）。
+
 本文件提供 **0.12.x** 各版本的中文更新日志，与英文版 [`CHANGELOG.md`](CHANGELOG.md) 同步；
 0.12.0 之前的历史仅保留在英文文件中。发布时请在 [docs/RELEASING.md](docs/RELEASING.md)
 的检查清单里确认本文件已同步更新。

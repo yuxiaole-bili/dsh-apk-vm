@@ -47,7 +47,7 @@ same-origin, loopback-only debug HTTP API and an `apk_vm` Agent tool.
 > 当前 **Windows x64 与 Linux x86_64（headless）为端到端已验证平台**；macOS 仅做探测/CI
 > 覆盖，详见 `docs/LINUX-E2E.md`。
 
-**Status:** `0.14.1` · Apache-2.0 · no npm runtime dependencies · no build step.
+**Status:** `0.15.0` · Apache-2.0 · no npm runtime dependencies · no build step.
 
 This is an open-source DSH plugin published on npm as **`dsh-apk-vm`**. Repository:
 [github.com/yuxiaole-bili/dsh-apk-vm](https://github.com/yuxiaole-bili/dsh-apk-vm).
@@ -232,9 +232,8 @@ key {"text":"HOME"}       -> returned to launcher
   after `instanceIdleMs` without panel frames, stream clients or Agent commands (AVD kept for
   quick reuse). The panel selector and **VM instances** card show owner/idle state and offer
   Stop/Destroy. The `apk_vm` tool accepts
-  `instance`, `ownerScope` (`shared` / `conversation` / `project`), `ownerLabel` and exposes
-  `list_instances` / `create_instance` / `destroy_instance` / `owner_status` / `claim_vm` /
-  `release_vm`.
+  `instance` and exposes `list_instances` / `create_instance` / `destroy_instance` /
+  `owner_status` / `claim_vm` / `release_vm` / `lock_vm` / `unlock_vm`.
 - **Multi-AVD switching.** The Environment card lists the AVDs visible to the emulator and can
   switch (`GET /apk-vm/avds`, `POST /apk-vm/avd`); the current AVD is stopped, switched and
   restarted automatically.
@@ -466,69 +465,41 @@ This feature deliberately does **not** call arbitrary functions inside the targe
 the app only through its UI, so it keeps working for third-party APKs and does not require app
 instrumentation.
 
-## VM ownership and dedicated conversation/project VMs
+## VM bindings and dedicated conversation VMs
 
-Every running VM has a renewable **owner lease**, so two DSH conversations cannot silently drive
-the same emulator. A lease records the owner key, display label, scope (`shared`, `conversation`
-or `project`), session id, workspace, `since` / `lastSeenAt` timestamps and, for dedicated VMs, a
-`reservedUntil` deadline. Leases are persisted to `<profile>/.apk-vm/leases.json` and restored on
-the next plugin start, so a dedicated VM stays reserved across DSH restarts. Shared leases expire
-after 30 minutes (`leaseTtlMs`); dedicated (`conversation`/`project`) leases keep a reservation for
-24 hours (`leaseReservationTtlMs`) that is renewed by `apk_vm` calls that route to that VM.
+Every running VM has at most one **binding**: the DSH session that currently drives it, or the
+special `shared` owner for the resident default VM. Bindings are persisted to
+`<profile>/.apk-vm/bindings.json` and restored on the next plugin start. The old `leases.json`
+is migrated once and renamed `leases.json.migrated-v1`.
 
-The default VM is also **resident**: releasing its lease does not release or delete the VM. After
-`sharedSuspendAfterMs` idle (5 minutes by default) it suspends into its quick-boot snapshot (state
-`suspended`; the next start resumes in about 6 seconds), and after `sharedStopAfterMs` (1 hour)
-suspended it is marked `stopped`. The AVD and snapshot are always kept, and any `apk_vm` call,
-panel action or video client resets the idle timer and a later start resumes it on demand.
+- **The default VM is shared until a session binds it.** Any conversation may use it while it is
+  shared; the first conversation that needs a long-lived device binds it for 30 minutes
+  (`bindTtlMs`, renewed by every `apk_vm` call routed to that VM). A different conversation then
+  receives `409 vm-bound` and may use another instance or take over.
+- **Extra instances are bound on creation.** When an extra VM binding expires it becomes an
+  **orphan**: stopped, AVD and snapshot kept, reclaimed after 2 hours (`orphanTtlMs`). It can be
+  rebound before then by its previous owner or adopted with a takeover.
+- **Three conflict codes only:** `vm-bound` (bound to another session, explicit takeover allowed),
+  `vm-locked` (hard lock) and `vm-expired` (binding aged out; bind again).
+- **Tools:** `list_instances`, `create_instance`, `destroy_instance`, `owner_status` (binding
+  status), `claim_vm` (bind), `release_vm` (release), `lock_vm`, `unlock_vm`. Pass
+  `ownerForce: true` (alias `force: true`) only for an explicit takeover; omit `instance` to use
+  the calling session binding.
+- **HTTP:** `GET|POST /apk-vm/bindings` (actions `bind`, `release`, `takeover`, `lock`, `unlock`);
+  `/apk-vm/ownership` is an alias. Clients identify with `x-apk-vm-session: <id>`; loopback
+  clients may send `x-apk-vm-role: admin` to act as the local user. `GET /apk-vm/state` and
+  `GET /apk-vm/instances` include binding metadata.
+- **Panel:** the VM card shows the current binding (shared / this conversation / another session),
+  offers **Claim**, **Release** and **Take over**, and disables controls for a VM locked by its
+  owner. Bind, release, takeover and lock changes are recorded in the activity journal.
 
-- The first conversation that needs a VM claims the default instance. A different conversation
-  gets a dedicated extra instance instead of taking the default one.
-- `ownerScope=conversation` gives the current DSH session a VM that follows it across turns;
-  `ownerScope=project` does the same for the current workspace. `ownerScope=shared` keeps the
-  first-come default behaviour.
-- A reserved VM cannot be claimed by another owner without an explicit takeover. The response is
-  `409 vm-busy` with the owner short id and reservation deadline; pass `ownerForce=true` (alias
-  `force=true`) only after checking `owner_status`.
-- The VM instances card shows the current owner/scope/reservation. The **VM usage** card in the
-  panel shows a readable owner label and provides **Claim**, **Release** and a `shared` /
-  `conversation` / `project` scope control for the human user. For a VM held by another owner the
-  panel keeps the controls read-only and offers **Take over**.
-- The Web panel is an administrator, but admin mutations on a VM held by another owner are not
-  silent: they must be an explicit takeover, either by clicking **Take over** in the panel or by
-  sending `x-apk-vm-takeover: 1`. Otherwise the request fails with `409 vm-takeover-required`.
-  The panel sends `x-apk-vm-role: admin`; the Host accepts that role only from loopback requests
-  and downgrades non-local callers to `user`.
-- `owner_status` lists default/extra VM leases; `claim_vm` and `release_vm` manage them and report
-  the previous owner when a takeover happens. HTTP: `GET|POST /apk-vm/ownership` (`status`,
-  `claim`, `release`, `touch`), while `GET /apk-vm/state` and `GET /apk-vm/instances` include owner
-  metadata.
-- When the panel makes a mutating HTTP request it sends
-  `x-apk-vm-owner`, `x-apk-vm-scope`, `x-apk-vm-session`, `x-apk-vm-workspace` and
-  `x-apk-vm-label`. Header values may be percent-encoded (UTF-8); the Host decodes them, so
-  non-ASCII labels and workspace paths remain valid for browser `fetch`. A request that supplies
-  an owner header auto-claims a free VM; on a leased VM it must match the current owner key.
-  `POST /apk-vm/*` control routes return `409 vm-busy` (or `409 vm-takeover-required` for an
-  admin takeover) with the current owner when the header is missing or does not match. Read-only
-  `GET` routes are never blocked.
-- Closing a DSH conversation (the `session/disposed` event) automatically releases its leases,
-  with the TTL as a fallback if that event is unavailable. Claim, release and takeover changes are
-  recorded in the activity journal together with the previous and incoming owner.
-
-
-VM operation locks go further than ownership: `lock_vm` / `unlock_vm` (or `POST /apk-vm/ownership`
-actions `lock`/`unlock`) make the current owner's lease a hard lock. While locked, every mutating
-request from another agent or the panel is rejected with `409 vm-locked`; `ownerForce`/takeover
-cannot break it, and only the lock owner can control the VM (a local admin can force-unlock from
-the panel). Locks are persisted in `<profile>/.apk-vm/leases.json` and the owner card shows
-Lock/Unlock.
-
-The lock policy is configurable. `lockEnforcement` is `all` (default: the lock blocks every
-other mutating client, including a panel takeover), `agents` (only other agents are blocked;
-the local panel is the human operator and can still operate a locked VM) or `off` (locks are
-advisory markers and never block). `lockControl` is `all` (default: an agent or the panel may
-lock/unlock) or `user` (only the panel/user may lock or unlock; the `lock_vm`/`unlock_vm`
-actions return an error).
+Locks are part of the binding. `lock_vm` / `unlock_vm` make the current binding a hard lock: while
+locked, every mutating request from another agent or the panel is rejected with `409 vm-locked`; an
+explicit takeover does not override it, and only the lock owner (or a local admin force-unlock from
+the panel) can unlock. Read-only calls keep working. The lock policy is configurable:
+`lockEnforcement` is `all` (default), `agents` (only other agents are blocked; the local panel may
+still operate) or `off` (advisory markers only), and `lockControl` is `all` or `user` (only the
+panel may lock/unlock).
 
 ### ARM translation (arm64-v8a APKs on x86_64 hosts)
 
@@ -815,8 +786,8 @@ config:
   # estimatedVmMb: 3072            # estimated cost of one local emulator
   vmPreset: standard               # standard | lite (1 GB / 2 vCPU / SwiftShader / 720p30)
   memoryPressureReap: true         # stop LRU idle VMs before creating another one
-  leaseTtlMs: 1800000              # VM owner lease lifetime; renewed by apk_vm calls
-  leaseReservationTtlMs: 86400000  # dedicated (conversation/project) lease reservation; 24h
+  bindTtlMs: 1800000               # VM binding lifetime; renewed by apk_vm calls
+  orphanTtlMs: 7200000             # keep an unbound extra VM for 2h before reclaiming it
   lockEnforcement: all             # all | agents | off (operation-lock policy)
   lockControl: all                 # all | user (who may lock/unlock a VM)
   # armTranslation: true         # use the Google APIs image (libndk_translation + arm64-v8a ABIs)
@@ -909,8 +880,8 @@ All keys are optional; defaults are shown in the **Default** column.
 | `sharedResident` | `true` | Keep the default VM resident: leases can be released, but the VM and its AVD are never released/deleted. After `sharedSuspendAfterMs` idle it suspends into its quick-boot snapshot (state `suspended`, ~6 s resume); after `sharedStopAfterMs` it is marked `stopped` (snapshot/AVD kept). Any tool/panel/stream activity resets the idle timer. |
 | `sharedSuspendAfterMs` | `300000` | Idle time (ms) before the resident default VM suspends into its quick-boot snapshot. |
 | `sharedStopAfterMs` | `3600000` | How long the resident default VM may stay suspended before it is marked `stopped` (snapshot is kept). |
-| `leaseTtlMs` | `1800000` | Lifetime of a VM owner lease. Every `apk_vm` call that routes to the VM renews it; set `0` to disable expiry. |
-| `leaseReservationTtlMs` | `86400000` | How long a `conversation`/`project` lease stays reserved for its owner across restarts. The VM cannot be claimed by another owner until it expires (explicit takeover still allowed). |
+| `bindTtlMs` | `1800000` | Lifetime of a VM binding. Every `apk_vm` call that routes to the VM renews it; set `0` to disable expiry. |
+| `orphanTtlMs` | `7200000` | How long an unbound extra VM stays an orphan (stopped, AVD kept) before it is reclaimed. Rebinding or an explicit takeover adopts it. |
 | `lockEnforcement` | `all` | Operation-lock policy: `all` (hard lock for every other mutating client, including a panel takeover), `agents` (only other agents are blocked; the local panel may still operate a locked VM), `off` (locks are advisory and never block). |
 | `lockControl` | `all` | Who may lock/unlock: `all` (agents or the panel) or `user` (panel/user only; `lock_vm`/`unlock_vm` return an error). |
 | `armTranslation` | `false` | Use the Google APIs system image (`system-images;android-34;google_apis;x86_64`), which ships Google's `libndk_translation.so` and the `arm64-v8a` ABI so arm64-only APKs install and run on the x86_64 emulator. An explicit `systemImage` wins over this flag. |
@@ -1066,8 +1037,8 @@ JSON bodies are bounded to 64 KiB; the raw APK upload is bounded to 500 MiB.
 | POST | `/apk-vm/stream` | `{"fps":1–10}` — set the PNG fallback target frame rate. |
 | POST | `/apk-vm/stream/quality` | `{"preset":"low\|balanced\|high"}` — change H.264 resolution/bitrate/fps; the scrcpy session reconnects. |
 | GET (upgrade) | `/apk-vm/ws` | WebSocket H.264 stream (see above). |
-| GET/POST | `/apk-vm/ownership` | `GET` lists VM leases; `POST {"action":"claim\|release\|touch","instanceId":"default","ownerScope":"shared\|conversation\|project","sessionId"?,"workspace"?,"force"?}` manages the owner lease. `force:true` is only for an explicit takeover; an admin call on a foreign reservation must send `x-apk-vm-takeover: 1`. |
-| GET | `/apk-vm/instances` | List default + extra VM instances, including `name`, `owner`, `ownerInfo` (`key`, `label`, `scope`, `sessionId`, `workspace`, `since`, `lastSeenAt`), `lastUsedAt`, `idleMs`, `idleTimeoutMs`, `videoClients`. |
+| GET/POST | `/apk-vm/bindings` | `GET` returns the current binding, the default binding and all bindings; `POST {"action":"bind\|release\|takeover\|lock\|unlock","instanceId":"default","force"?}` manages them. Conflicts return `409` with `code` `vm-bound` / `vm-locked` / `vm-expired`. `/apk-vm/ownership` is an alias. |
+| GET | `/apk-vm/instances` | List default + extra VM instances, including `name`, `binding` (`kind`: `shared`/`session`, `ownerId`, `since`, `expiresAt`, `locked`), `lastUsedAt`, `idleMs`, `idleTimeoutMs`, `videoClients`. |
 | POST | `/apk-vm/instances` | `{"name":"agent-a","start":true}` — create an isolated AVD/VM; every extra instance has its own H.264 stream. `{"action":"rename","instance":"default","name":"QA phone"}` sets a display name. |
 | DELETE | `/apk-vm/instances/:id` | Stop/dispose an extra instance (the default cannot be destroyed). |
 | GET/POST | `/apk-vm/instances/:id/...` | Per-instance mirror of `state`, `frame`, `vm`, `input`, `install`, `upload`, `debug/*`. |
@@ -1145,20 +1116,17 @@ and error recovery.
 
 The **first `apk_vm` call in a new conversation** returns that guide once
 (`result.guideRequired: true`) and executes nothing: read it, then repeat the call. The default
-instance is a shared, short-lived device; when a conversation needs a long-lived debugging VM,
-claim a dedicated one with `ownerScope=conversation`/`project` (or `create_instance`) instead of
-holding the shared VM. Entering the shared VM from a different conversation resets the guest to
-its home screen.
+instance is shared until a session binds it; when a conversation needs a long-lived debugging VM,
+`claim_vm {"instance":"default"}` binds it or `create_instance` starts an isolated extra VM.
+Entering the shared VM from a different conversation resets the guest to its home screen.
 
 For concurrent Agents, pass `instance` to target a specific VM; when omitted, the tool resolves
-the calling Agent's lease and assigned instance (first conversation → default VM, later
-conversations → isolated instances created on demand until `maxInstances`). Set
-`ownerScope=conversation` or `ownerScope=project` to reserve a dedicated VM for the current DSH
-session/workspace; the reservation survives plugin restarts (24 h by default,
-`leaseReservationTtlMs`). `owner_status` lists leases, `claim_vm` / `release_vm` manage them, and
-`ownerForce=true` (alias `force=true`) is required for an explicit takeover. Each extra instance
-has its own H.264 WebSocket (`/apk-vm/instances/<id>/ws`) and falls back to PNG if WebCodecs is
-unavailable.
+the calling session's binding (first conversation binds the default VM; later conversations get
+isolated instances created on demand until `maxInstances`). Bindings survive plugin restarts
+(30 min TTL, renewed by use); an unbound extra VM becomes an orphan and is reclaimed after 2 h.
+`owner_status` reports bindings, `claim_vm` / `release_vm` bind and release, and
+`ownerForce=true` (alias `force=true`) is an explicit takeover. Each extra instance has its own
+H.264 WebSocket (`/apk-vm/instances/<id>/ws`) and falls back to PNG if WebCodecs is unavailable.
 
 UI automation is live-verified against a multi-instance VM: `find_ui {"text":"Phone"}` returned
 `Phone @ 102,1121`, `assert_text {"text":"Phone"}` found one node, `tap_text {"text":"Phone"}`

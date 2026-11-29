@@ -60,6 +60,8 @@
         sharedResident: true
         sharedSuspendAfterMs: 300000
         sharedStopAfterMs: 3600000
+  # bindTtlMs: 1800000             # VM binding lifetime; renewed by apk_vm calls
+  # orphanTtlMs: 7200000           # keep an unbound extra VM for 2h before reclaiming it
         # Operation locks (lock_vm / panel Lock): a locked VM rejects other
         # agents and users until the lock owner (or a local admin) unlocks it.
         # lockEnforcement: all = hard lock for everyone; agents = only other

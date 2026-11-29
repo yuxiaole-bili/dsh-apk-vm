@@ -21,7 +21,7 @@
 | Agent 自动化 | 全局 `apk_vm` 工具（60+ 动作）+ HTTP API：UI 树、点击、输入、WebView/CDP、等待与断言 |
 | 多实例 | 每对话/项目可独占一台；默认上限 3 台（内存守卫，8 GB 机器自动降到 1 台） |
 | 共享常驻 VM | 默认共享 VM 永不释放/删除，空闲自动挂起，按需恢复 |
-| 所有权与操作锁 | 租约持久化、24 小时保留、显式接管；可选硬锁阻止其他 Agent/用户操作 |
+| 绑定与操作锁 | 会话绑定持久化、默认 VM 共享直到被绑定、孤儿 2 小时回收；可选硬锁阻止其他 Agent/用户操作 |
 | ARM 转译 | 可选 Google APIs 镜像自带 `libndk_translation`，可直接安装 ARM-only APK |
 | 远端虚拟机 | 通过 SSH 端口转发把远端 Linux/Windows 上的 emulator 当成一台实例用 |
 | 可观测 | Agent 活动日志（含截图）、即时 / 真实日志、UI 检查、性能概览、崩溃转储定位 |
@@ -146,24 +146,18 @@ curl -X POST http://127.0.0.1:53982/apk-vm/vm \
 
 ---
 
-## 六、所有权、租约与操作锁
+## 六、绑定与操作锁
 
-VM 是**带租约的设备**：
+每台运行中的 VM 至多有一个**绑定**：当前驱动它的 DSH 会话，或常驻默认 VM 的 `shared` 所有者。绑定持久化在 `<profile>/.apk-vm/bindings.json`，插件重启后恢复；旧的 `leases.json` 会自动迁移一次并改名为 `leases.json.migrated-v1`。
 
-- 范围：`shared`（共享）、`conversation`（对话独占）、`project`（项目独占）。
-- 租约持久化在 `<profile>/.apk-vm/leases.json`，插件重启后恢复。
-- 独占租约默认保留 24 小时（`reservedUntil`）；期间其他所有者需要显式 `ownerForce` / `force` 才能接管。
-- 冲突错误：`vm-busy`（被他人占用）、`vm-takeover-required`（面板管理员需要显式接管头）。
+- **默认 VM 在未被绑定前是共享的**：任何会话都能用；第一个需要长期设备的会话绑定它 30 分钟（`bindTtlMs`，每次路由到该 VM 的 `apk_vm` 调用都会续期）。其他会话会收到 `409 vm-bound`，可另用实例或显式接管。
+- **extra 实例创建即绑定**：绑定过期后成为 **orphan**（停止、保留 AVD 与快照），2 小时后（`orphanTtlMs`）回收；之前可被原所有者重新绑定，或被 takeover 收养。
+- **只有三种冲突码**：`vm-bound`（被其他会话绑定，可显式接管）、`vm-locked`（硬锁）、`vm-expired`（绑定过期，重新绑定）。
+- **工具**：`list_instances` / `create_instance` / `destroy_instance`，`owner_status`（绑定状态）/ `claim_vm`（绑定）/ `release_vm`（释放），`lock_vm` / `unlock_vm`。仅在明确接管时传 `ownerForce: true`（别名 `force: true`）；省略 `instance` 使用当前会话绑定的 VM。
+- **HTTP**：`GET|POST /apk-vm/bindings`（动作 `bind`、`release`、`takeover`、`lock`、`unlock`），`/apk-vm/ownership` 是别名。客户端用 `x-apk-vm-session: <id>` 标识自己；loopback 客户端可带 `x-apk-vm-role: admin` 以本地用户身份操作。`/apk-vm/state` 与 `/apk-vm/instances` 返回绑定信息。
+- **面板**：VM 卡显示当前绑定（共享 / 本会话 / 其他会话），提供「认领」「释放」「接管」；被他人锁定的 VM 控件只读。绑定、释放、接管、锁定都会记录到活动日志。
 
-**操作锁**（`lock_vm` / `unlock_vm`）：
-
-- 锁定后，其他 Agent/用户的**写操作**返回 `409 vm-locked`，`ownerForce` / 接管也无法突破。
-- 读操作（`info`、`list_instances`、`owner_status`）不受影响。
-- 面板「虚拟机使用」卡提供锁定/解锁按钮；本地管理员可以强制解锁。
-- `lockEnforcement`：`all`（默认，所有人）、`agents`（只挡其他 Agent，面板可操作）、`off`（仅作标记）。
-- `lockControl`：`user` 时只有面板/用户能加解锁，工具的 `lock_vm`/`unlock_vm` 返回 `vm-lock-restricted`。
-
----
+锁是绑定的一部分：`lock_vm` / `unlock_vm` 把当前绑定变为硬锁，其他 Agent 或面板的写操作返回 `409 vm-locked`，显式接管也无法突破；只有锁所有者（或本地管理员在面板中 force-unlock）可解锁，只读调用不受影响。`lockEnforcement` 可为 `all`（默认）、`agents`（只拦其他 Agent）或 `off`（仅标记）；`lockControl` 可为 `all` 或 `user`（只有面板能加/解锁）。
 
 ## 七、共享常驻 VM
 
@@ -175,7 +169,7 @@ VM 是**带租约的设备**：
 - 下一次 `apk_vm` 调用 / 面板操作 / 视频客户端连接会重置空闲计时；启动时优先从快照恢复（约 6 秒）。
 - 其他对话进入共享 VM 时会重置回桌面，避免继承他人的前台应用。
 
-需要长期稳定环境（登录态、安装的应用）时，建议 `claim_vm` 申请独占实例，或 `create_instance` 新建隔离实例。
+需要长期稳定环境（登录态、安装的应用）时，用 `claim_vm` 绑定默认 VM，或 `create_instance` 新建隔离实例。
 
 ---
 
@@ -234,14 +228,14 @@ VM 是**带租约的设备**：
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/apk-vm/state` | VM 状态、安装信息、共享/内存/锁策略、活动设置 |
-| GET | `/apk-vm/instances` | 实例列表（含所有者、状态、序列号） |
+| GET | `/apk-vm/instances` | 实例列表（含绑定、状态、序列号） |
 | GET | `/apk-vm/instances/:id/state` | 单实例状态与日志尾部 |
 | GET | `/apk-vm/instances/:id/frame` | 单帧截图（PNG） |
 | WS | `/apk-vm/instances/:id/ws` | H.264/PNG 视频流 |
 | POST | `/apk-vm/vm` | 默认实例动作：`start` / `stop` / `install` / `screenshot` 等 |
 | POST | `/apk-vm/instances` | 新建实例（可 `start:true`） |
 | POST | `/apk-vm/instances/:id/vm` | 实例动作（start/stop/restart/destroy 需 `?confirm=1`） |
-| GET/POST | `/apk-vm/ownership` | 租约查询 / claim / release / lock / unlock |
+| GET/POST | `/apk-vm/bindings` | 绑定查询 / bind / release / takeover / lock / unlock（`/apk-vm/ownership` 为别名） |
 | POST | `/apk-vm/storage` | 存储报告与清理（破坏性动作需 `confirm:true`） |
 | GET | `/apk-vm/version` | 检查 npm 最新版本 |
 | GET/POST | `/apk-vm/settings` | 插件设置读取/保存 |
@@ -280,7 +274,8 @@ curl -X POST http://127.0.0.1:53982/apk-vm/storage \
 | 环境卡显示缺少 SDK/JDK/镜像 | 等待自动配置或用「详情」中的路径手动配置 |
 | 启动很慢或提示缺少硬件加速 | Windows 启用 AEHD（或 WHPX）；Linux 确认 `/dev/kvm` 权限 |
 | 面板提示「正在连接虚拟机服务」 | 点「刷新」；VM 可能在冷启动，等 20–30 秒 |
-| `vm-busy` / 被他人占用 | `owner_status` 查看；`release_vm` 释放，或显式 `ownerForce`/面板「接管」 |
+| `vm-bound` / 被他人绑定 | `owner_status` 查看；`release_vm` 释放，或显式 `ownerForce`/面板「接管」 |
+| `vm-expired` / 绑定已过期 | 重新调用 `claim_vm` 绑定；孤儿实例会被自动回收 |
 | `vm-locked` | 被所有者锁定；请所有者解锁，或本地面板管理员强制解锁 |
 | 快照损坏/VM 反复崩溃 | 插件会自动隔离快照并冷启动重试；仍失败时销毁实例后重建 |
 | 截图超时 | guest 可能无响应，`stop` + `start`；插件已内置有界等待与错误码 |
