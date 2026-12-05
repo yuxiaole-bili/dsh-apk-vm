@@ -790,6 +790,8 @@ config:
   orphanTtlMs: 7200000             # keep an unbound extra VM for 2h before reclaiming it
   lockEnforcement: all             # all | agents | off (operation-lock policy)
   lockControl: all                 # all | user (who may lock/unlock a VM)
+  # avdRoot: 'D:/Android/avd'       # physical AVD root (default: ~/.android/avd)
+  # dataPartitionMb: 4096           # data partition for NEW AVDs (default 6144)
   # armTranslation: true         # use the Google APIs image (libndk_translation + arm64-v8a ABIs)
   allowRemote: false               # reject non-loopback VM API clients
   autoSetup: true                  # zero-config first run: auto-provision JDK 17 + SDK + image + AVD
@@ -858,7 +860,7 @@ All keys are optional; defaults are shown in the **Default** column.
 | `gpuMode` | `host` | `host` uses the real GPU; `swiftshader_indirect` is the software fallback for headless hosts. |
 | `accel` | `auto` | `auto` detects AEHD/WHPX/KVM/HAXM/HVF; `on`/`off` force the decision. |
 | `requireAccel` | `true` | Fail fast with an explicit error when no hypervisor is found, instead of booting forever under TCG. |
-| `quickBoot` | `true` | Restore the saved AVD snapshot when present; `false` adds `-no-snapshot`. |
+| `quickBoot` | `true` | Restore the saved AVD snapshot when present; `false` adds `-no-snapshot`. Setting it to `false` also stops saving new quick-boot snapshots, which frees the multi-GB `ram.img`/`ram.bin` set at the cost of a ~20–30 s cold boot. |
 | `snapshotName` | `default_boot` | Snapshot name to load/save. |
 | `saveSnapshotAfterBoot` | `true` | Save a snapshot after the first successful cold boot. |
 | `prewarm` | `false` | Boot the VM in the background shortly after plugin activation. |
@@ -885,6 +887,8 @@ All keys are optional; defaults are shown in the **Default** column.
 | `lockEnforcement` | `all` | Operation-lock policy: `all` (hard lock for every other mutating client, including a panel takeover), `agents` (only other agents are blocked; the local panel may still operate a locked VM), `off` (locks are advisory and never block). |
 | `lockControl` | `all` | Who may lock/unlock: `all` (agents or the panel) or `user` (panel/user only; `lock_vm`/`unlock_vm` return an error). |
 | `armTranslation` | `false` | Use the Google APIs system image (`system-images;android-34;google_apis;x86_64`), which ships Google's `libndk_translation.so` and the `arm64-v8a` ABI so arm64-only APKs install and run on the x86_64 emulator. An explicit `systemImage` wins over this flag. |
+| `avdRoot` | `%USERPROFILE%\.android\avd` | Physical AVD root directory. Point it at another drive to keep multi-GB AVDs off the system disk; existing AVDs can be moved and their `.ini` `path=` updated. Applies to new AVDs, snapshots, storage accounting and the emulator process (`ANDROID_AVD_HOME`). Also accepts `avdHome` as an alias. |
+| `dataPartitionMb` | `6144` | Data-partition size (MB, 1024–16384) written into AVDs created from now on. The emulator allocates a full-size `userdata-qemu.img`, so lowering it shrinks new VMs; an existing AVD needs a data reset. |
 | `allowRemote` | `false` | Allow non-loopback clients to reach `/apk-vm/*` and `/apk-vm/ws` (only behind your own authenticated proxy). |
 | `allowSetupDownloads` | `false` | Allow the Environment card's `install-image` action to run `sdkmanager --install` (large download). |
 | `autoSetup` | `true` | Provision a missing JDK 17 / SDK packages / system image / AVD automatically on first use (roughly 2.5 GB on a cold machine). Set `false` to keep setup manual. |
@@ -1511,8 +1515,8 @@ Most runtime settings can also be edited from that plugin page (the
 `plugins.bundle.config` slot) without hand-editing `cordis.patch.yml`:
 `autoStart`, `prewarm`, `frameFps`, `autoSetup`, `autoReinstall`,
 `memoryGuard`, `maxInstances`, `sharedResident`, `sharedSuspendAfterMs`,
-`sharedStopAfterMs`, `armTranslation`, `lockEnforcement` and
-`lockControl`. Updates are stored in `<dataDir>/.apk-vm/plugin-settings.json`
+`sharedStopAfterMs`, `armTranslation`, `lockEnforcement`, `lockControl`,
+`quickBoot` and `dataPartitionMb`. Updates are stored in `<dataDir>/.apk-vm/plugin-settings.json`
 and survive plugin reloads; the row config in `cordis.patch.yml` still acts as
 the default for keys the overlay does not set.
 

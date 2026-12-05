@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.16.0 — 2026-12-06
+
+### Added
+
+- **Configurable AVD root (`avdRoot`).** AVDs, snapshots, storage accounting and the emulator
+  process can live on any drive (`avdHome` is accepted as an alias); moved AVDs are adopted by
+  rewriting the `.ini` `path=` and pointing `avdRoot` at the new directory.
+- **Data-partition and quick-boot controls.** `dataPartitionMb` caps the data partition for new
+  AVDs; `quickBoot: false` stops saving quick-boot snapshots (less disk, slower starts). Both are
+  available in the settings page and survive plugin reloads.
+### Fixed
+
+- Quarantined (corrupt) quick-boot snapshot sets are pruned to the newest copy per AVD instead of
+  accumulating multi-GB `ram.img` copies (one AVD had grown to ~17 GB of stale snapshots).
+- `clean_storage corrupt-snapshots` keeps working for active AVDs and reports the freed bytes.
 ## 0.15.0 — 2026-11-30
 
 ### Breaking

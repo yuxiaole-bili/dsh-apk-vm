@@ -133,6 +133,9 @@ curl -X POST http://127.0.0.1:53982/apk-vm/vm \
 | `lockEnforcement` | `all` | 操作锁强度：`all` / `agents` / `off` |
 | `lockControl` | `all` | `user` 时只有面板/用户能加解锁 |
 | `armTranslation` | `false` | 使用 Google APIs 镜像，启用 ARM64 转译 |
+| `avdRoot` | `%USERPROFILE%\.android\avd` | AVD 物理存放根目录；指向其他盘可避免多 GB 的 AVD 占用系统盘（已有 AVD 可移动后改 `.ini` 的 `path=`）。 |
+| `dataPartitionMb` | `6144` | 新建 AVD 的 data 分区大小（MB，1024–16384）。模拟器会按该值创建完整大小的 `userdata-qemu.img`，调小可显著缩小新虚拟机体积；已有 AVD 需重置数据才生效。 |
+| `quickBoot` | `true` | 是否保存 quick-boot 快照。设为 `false` 后不再保存快照：启动变慢（冷启动约 20–30 秒），但不再占用多 GB 的 `ram.img`/`ram.bin`。 |
 | `systemImage` | 自动 | 指定系统镜像（覆盖 `armTranslation` 的选择） |
 | `autoReinstall` | `true` | 记住已装 APK，重建实例后自动重装 |
 | `setupRetries` | `3` | 自动配置失败重试次数 |

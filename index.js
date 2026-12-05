@@ -34,7 +34,7 @@ import {
   normalizeSessionId,
 } from './lib/bindings.js';
 import { ScrcpySession, annexbToAvcc, CONTROL_MESSAGE_TYPE } from './lib/scrcpy.js';
-import { detectEnvironment, createAvd, installSystemImage, installSdkPackages, bootstrapSdk, resolveSystemImage } from './lib/setup.js';
+import { detectEnvironment, createAvd, installSystemImage, installSdkPackages, bootstrapSdk, resolveAvdRoot, resolveSystemImage } from './lib/setup.js';
 import { createAutoSetup } from './lib/autosetup.js';
 import { ensureJdk, defaultJdkRoot } from './lib/jdk.js';
 import { acceptWebSocket } from './lib/ws.js';
@@ -434,6 +434,8 @@ const PLUGIN_SETTING_SPECS = [
   { key: 'armTranslation', type: 'boolean', default: false, group: 'advanced' },
   { key: 'lockEnforcement', type: 'select', default: 'all', options: ['all', 'agents', 'off'], group: 'ownership' },
   { key: 'lockControl', type: 'select', default: 'all', options: ['all', 'user'], group: 'ownership' },
+  { key: 'quickBoot', type: 'boolean', default: true, group: 'runtime' },
+  { key: 'dataPartitionMb', type: 'number', default: 6144, min: 1024, max: 16384, group: 'runtime' },
 ];
 
 // Settings that can be applied to the running plugin without reloading it.
@@ -565,11 +567,29 @@ export function apply(ctx, config = {}) {
   // without bundling any proprietary blob.
   const armTranslation = cfg.armTranslation === true;
   const systemImage = resolveSystemImage({ systemImage: cfg.systemImage, armTranslation });
+  // Physical AVD location: cfg.avdRoot keeps multi-GB AVDs off the system
+  // drive. An existing AVD directory can be moved and then pointed at here.
+  let avdRoot = null;
+  let avdRootWarning = null;
+  try {
+    const requestedAvdRoot = cfg.avdRoot !== undefined && cfg.avdRoot !== null && cfg.avdRoot !== ''
+      ? cfg.avdRoot
+      : cfg.avdHome;
+    if (requestedAvdRoot !== undefined && requestedAvdRoot !== null && requestedAvdRoot !== '') {
+      avdRoot = resolveAvdRoot(requestedAvdRoot);
+      // Child processes (emulator, avdmanager, adb) inherit this so they all
+      // resolve the same AVD home as the plugin.
+      process.env.ANDROID_AVD_HOME = avdRoot;
+    }
+  } catch (error) {
+    avdRootWarning = "invalid avdRoot config: " + (error && error.message ? error.message : error);
+  }
   const vm = new AndroidVm({
     sdkRoot: cfg.sdkRoot || process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || undefined,
     adbPath: cfg.adbPath || undefined,
     emulatorPath: cfg.emulatorPath || undefined,
     avdName: cfg.avdName || undefined,
+    avdRoot: avdRoot || undefined,
     serial: cfg.serial || undefined,
     port: cfg.port || undefined,
     emulatorArgs: Array.isArray(cfg.emulatorArgs) ? cfg.emulatorArgs : undefined,
@@ -599,6 +619,8 @@ export function apply(ctx, config = {}) {
           emulatorPath: vm.emulatorPath,
           systemImage: systemImage,
           baseAvdName: cfg.avdName || 'dsh_apk',
+          avdRoot: avdRoot || undefined,
+          dataPartitionMb: cfg.dataPartitionMb || undefined,
           namesFile: defaultInstanceNamesPath(dataRoot),
           maxInstances: cfg.maxInstances || 3,
           // Memory guard + optional lite hardware profile (see lib/memory.js).
@@ -634,6 +656,7 @@ export function apply(ctx, config = {}) {
           log: (line) => vm._pushLog(line),
         });
 
+  if (avdRootWarning) vm._pushLog("[vm] " + avdRootWarning);
   let lastApk = null;
   let lastClientReport = null;
   let serverOrigin = null;
@@ -807,6 +830,7 @@ export function apply(ctx, config = {}) {
       adbPath: cfg.adbPath || undefined,
       emulatorPath: cfg.emulatorPath || undefined,
       avdName: cfg.avdName || undefined,
+      avdHome: avdRoot || undefined,
       systemImage: systemImage,
       jdkRoot: configuredJdkRoot,
     });
@@ -905,7 +929,7 @@ export function apply(ctx, config = {}) {
       const ramSizeMb = Number(vmPreset.ramSizeMb);
       const cores = Number(vmPreset.cores);
       if (!Number.isFinite(ramSizeMb) && !Number.isFinite(cores)) return;
-      const avdHome = process.env.ANDROID_AVD_HOME || path.join(os.homedir(), '.android', 'avd');
+      const avdHome = avdRoot || process.env.ANDROID_AVD_HOME || path.join(os.homedir(), '.android', 'avd');
       const avd = String(cfg.avdName || 'dsh_apk');
       const configPath = path.join(avdHome, `${avd}.avd`, 'config.ini');
       if (!existsSync(configPath)) return;
@@ -932,6 +956,7 @@ export function apply(ctx, config = {}) {
       adbPath: cfg.adbPath || undefined,
       emulatorPath: cfg.emulatorPath || undefined,
       avdName: cfg.avdName || 'dsh_apk',
+      avdHome: avdRoot || undefined,
       systemImage: systemImage,
       platform: process.platform,
       jdkRoot: configuredJdkRoot,
@@ -2906,7 +2931,7 @@ export function apply(ctx, config = {}) {
             200,
             await collectStorage({
               sdkRoot: storageSdkRoot(),
-              avdRoot: undefined,
+              avdRoot: avdRoot || undefined,
               knownAvds: known(),
               activeAvds: active(),
             }),
@@ -2930,13 +2955,13 @@ export function apply(ctx, config = {}) {
           if (body.confirm !== true) throw new Error('snapshot cleanup requires confirm:true');
           const name = String(body.avdName || vm.avdName || 'dsh_apk');
           if (active().includes(name)) throw new Error(`AVD ${name} is active; stop it before deleting snapshots`);
-          result = await cleanSnapshots({ avdName: name });
+          result = await cleanSnapshots({ avdName: name, avdRoot: avdRoot || undefined });
         } else if (action === 'orphan-avds') {
           if (body.confirm !== true) throw new Error('orphan AVD cleanup requires confirm:true');
-          result = await cleanOrphanAvds({ knownAvds: known(), activeAvds: active() });
+          result = await cleanOrphanAvds({ knownAvds: known(), activeAvds: active(), avdRoot: avdRoot || undefined });
         } else if (action === 'corrupt-snapshots') {
           if (body.confirm !== true) throw new Error('corrupt snapshot cleanup requires confirm:true');
-          result = await cleanCorruptSnapshots({ activeAvds: active() });
+          result = await cleanCorruptSnapshots({ activeAvds: active(), avdRoot: avdRoot || undefined });
         } else if (action === 'crash-dumps') {
           if (body.confirm !== true) throw new Error('crash dump cleanup requires confirm:true');
           result = await cleanCrashDumps();
@@ -3049,6 +3074,7 @@ export function apply(ctx, config = {}) {
           jdkRoot: configuredJdkRoot,
           emulatorPath: cfg.emulatorPath || undefined,
           avdName: body.avdName || cfg.avdName || 'dsh_apk',
+          avdHome: avdRoot || undefined,
           systemImage: systemImage,
         });
         setupCache = null;
@@ -4308,6 +4334,8 @@ export function apply(ctx, config = {}) {
           emulatorPath: vm.emulatorPath || cfg.emulatorPath || undefined,
           adbPath: vm.adbPath || undefined,
           sdkRoot: vm.sdkRoot || cfg.sdkRoot || undefined,
+          avdHome: avdRoot || undefined,
+          ...(avdRoot ? { env: { ...process.env, ANDROID_AVD_HOME: avdRoot } } : {}),
           runningInstances: running,
         });
         const listed = await remoteManager.listProfiles().catch(() => ({ profiles: [] }));
@@ -6442,6 +6470,7 @@ export function apply(ctx, config = {}) {
       if (action === 'storage') {
         const report = await collectStorage({
           sdkRoot: storageSdkRoot(),
+          avdRoot: avdRoot || undefined,
           knownAvds: [
             vm.avdName,
             ...(instanceManager ? instanceManager.list().map((item) => item.avdName) : []),
@@ -6487,13 +6516,13 @@ export function apply(ctx, config = {}) {
           if (args.confirm !== true) throw new Error('clean_storage snapshots requires confirm=true');
           const target = String(args.avdName || vm.avdName || 'dsh_apk');
           if (activeAvds.includes(target)) throw new Error(`AVD ${target} is active; stop it first`);
-          result = await cleanSnapshots({ avdName: target });
+          result = await cleanSnapshots({ avdName: target, avdRoot: avdRoot || undefined });
         } else if (storageAction === 'orphan-avds') {
           if (args.confirm !== true) throw new Error('clean_storage orphan-avds requires confirm=true');
-          result = await cleanOrphanAvds({ knownAvds, activeAvds });
+          result = await cleanOrphanAvds({ knownAvds, activeAvds, avdRoot: avdRoot || undefined });
         } else if (storageAction === 'corrupt-snapshots') {
           if (args.confirm !== true) throw new Error('clean_storage corrupt-snapshots requires confirm=true');
-          result = await cleanCorruptSnapshots({ activeAvds });
+          result = await cleanCorruptSnapshots({ activeAvds, avdRoot: avdRoot || undefined });
         } else if (storageAction === 'crash-dumps') {
           if (args.confirm !== true) throw new Error('clean_storage crash-dumps requires confirm=true');
           result = await cleanCrashDumps();

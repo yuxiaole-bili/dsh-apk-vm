@@ -1,5 +1,17 @@
 # 更新日志（中文）
 
+## 0.16.0 — 2026-12-06
+
+### 新增
+
+- **AVD 物理位置可配置（`avdRoot`）**：AVD、快照、存储统计与模拟器进程可放在任意磁盘（`avdHome` 为别名）；已有 AVD 移动后改 `.ini` 的 `path=` 并指向新目录即可接管。
+- **data 分区与 quick-boot 控制**：`dataPartitionMb` 限制新建 AVD 的 data 分区大小；`quickBoot: false` 不再保存 quick-boot 快照（更省磁盘、启动变慢）。两项均可通过设置页修改并在插件重载后生效。
+
+### 修复
+
+- 损坏的 quick-boot 快照隔离副本现在每个 AVD 只保留最新一份，不再累积多 GB 的 `ram.img`（曾有一台 AVD 因旧快照备份膨胀到约 17 GB）。
+- `clean_storage corrupt-snapshots` 对运行中的 AVD 也生效，并返回实际释放字节数。
+
 ## 0.15.0 — 2026-11-30
 
 ### 破坏性变更
