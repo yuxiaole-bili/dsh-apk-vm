@@ -7,6 +7,7 @@ import {
   cleanCorruptSnapshots,
   cleanCrashDumps,
   cleanOrphanAvds,
+  compactAvdFolder,
 } from '../lib/storage.js';
 
 let checks = 0;
@@ -80,6 +81,8 @@ async function main() {
   eq(await fsp.stat(path.join(avdRoot, 'dsh_apk_orphan.avd')).then(() => true).catch(() => false), false, 'cleanOrphanAvds: orphan dir removed');
   eq(await fsp.stat(path.join(avdRoot, 'dsh_apk_stale.avd')).then(() => true).catch(() => false), false, 'cleanOrphanAvds: stale-lock AVD removed');
   eq(await fsp.stat(path.join(avdRoot, 'dsh_apk_active.avd')).then(() => true).catch(() => false), true, 'cleanOrphanAvds: active AVD kept');
+
+  ok(typeof compactAvdFolder === 'function', 'compactAvdFolder is exported');
 
   console.log(`storage-clean: ${checks} checks passed`);
 }

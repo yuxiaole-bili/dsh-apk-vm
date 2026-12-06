@@ -1,6 +1,7 @@
 # 更新日志（中文）
 
 ## 0.16.0 — 2026-12-06
+- **quickBoot 热开关与 AVD 可逆压缩**：`quickBoot` 在插件设置页切换后立即生效（无需重载）；`POST /apk-vm/storage` 新增 `compress-avd`/`decompress-avd`，使用 Windows NTFS 的 `compact.exe` 就地压缩 AVD 目录（透明、可逆、不影响 guest）。
 
 ### 新增
 

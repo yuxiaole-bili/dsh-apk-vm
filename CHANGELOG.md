@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.16.0 — 2026-12-06
+- **Hot quick-boot switch and reversible AVD compression.** `quickBoot` now applies instantly from the plugin settings page (no reload); `POST /apk-vm/storage` gains `compress-avd`/`decompress-avd`, using the Windows NTFS `compact.exe` to shrink an AVD folder in place (transparent, reversible, no guest changes).
 
 ### Added
 

@@ -51,6 +51,7 @@ import {
   cleanOrphanAvds,
   cleanCorruptSnapshots,
   cleanCrashDumps,
+  compactAvdFolder,
   formatBytes,
 } from './lib/storage.js';
 import { buildApksFromAab, aabInfo, detectBundletool } from './lib/aab.js';
@@ -448,6 +449,7 @@ const HOT_SETTING_KEYS = Object.freeze([
   'frameFps',
   'memoryGuard',
   'maxInstances',
+  'quickBoot',
   'sharedResident',
   'sharedSuspendAfterMs',
   'sharedStopAfterMs',
@@ -720,6 +722,14 @@ export function apply(ctx, config = {}) {
       } else if (key === 'frameFps') {
         streamFps = Math.min(10, Math.max(1, Math.round(Number(presetFrameFps || value) || 2)));
         cfg.frameFps = value;
+        applied.push(key);
+      } else if (key === 'quickBoot') {
+        const enabled = value !== false;
+        cfg.quickBoot = enabled;
+        if (vm && typeof vm === 'object') {
+          vm.quickBoot = enabled;
+          if (enabled) vm.saveSnapshotAfterBoot = true;
+        }
         applied.push(key);
       } else if (key === 'autoReinstall') {
         cfg.autoReinstall = value;
@@ -2965,6 +2975,11 @@ export function apply(ctx, config = {}) {
         } else if (action === 'crash-dumps') {
           if (body.confirm !== true) throw new Error('crash dump cleanup requires confirm:true');
           result = await cleanCrashDumps();
+        } else if (action === 'compress-avd' || action === 'decompress-avd') {
+          result = await compactAvdFolder({
+            avdRoot: avdRoot || undefined,
+            decompress: action === 'decompress-avd',
+          });
         } else {
           throw new Error(`unsupported storage action: ${action || '(missing)'}`);
         }
@@ -5977,7 +5992,7 @@ export function apply(ctx, config = {}) {
         flowId: { type: 'string', description: 'flow_replay: saved flow id from flow_list.' },
         storageAction: {
           type: 'string',
-          description: 'clean_storage: temp|snapshots|orphan-avds|corrupt-snapshots|crash-dumps.',
+          description: 'clean_storage: temp|snapshots|orphan-avds|corrupt-snapshots|crash-dumps|compress-avd|decompress-avd.',
         },
         avdName: { type: 'string', description: 'clean_storage snapshots: target AVD (defaults to the active AVD).' },
         confirm: {
@@ -6526,6 +6541,11 @@ export function apply(ctx, config = {}) {
         } else if (storageAction === 'crash-dumps') {
           if (args.confirm !== true) throw new Error('clean_storage crash-dumps requires confirm=true');
           result = await cleanCrashDumps();
+        } else if (storageAction === 'compress-avd' || storageAction === 'decompress-avd') {
+          result = await compactAvdFolder({
+            avdRoot: avdRoot || undefined,
+            decompress: storageAction === 'decompress-avd',
+          });
         } else throw new Error(`unsupported storageAction: ${storageAction}`);
         return {
           ok: true,

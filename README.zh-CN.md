@@ -266,9 +266,24 @@ curl -X POST http://127.0.0.1:53982/apk-vm/storage \
   -d '{"action":"clean","target":"orphan-avds","confirm":true}'
 ```
 
-可清理类型：`temp`、`snapshots`、`orphan-avds`、`corrupt-snapshots`、`crash-dumps`；后四类需要 `confirm:true`。
+可清理类型：`temp`、`snapshots`、`orphan-avds`、`corrupt-snapshots`、`crash-dumps`；后四类需要 `confirm:true`；另有可逆的 `compress-avd`/`decompress-avd`（Windows/NTFS）。
 
 ---
+
+### AVD 文件夹压缩（Windows/NTFS）
+
+Windows 上可用 `compact.exe` 就地压缩 AVD 目录，操作透明且可逆：模拟器继续使用同样的文件，
+启动速度与 guest 数据不受影响，磁盘占用通常可降至原来的 1/2 到 1/4。可在面板存储卡片或通过 API 触发：
+
+```bash
+curl -X POST http://127.0.0.1:59480/apk-vm/storage -H "content-type: application/json" -d '{"action":"compress-avd"}'
+curl -X POST http://127.0.0.1:59480/apk-vm/storage -H "content-type: application/json" -d '{"action":"decompress-avd"}'
+```
+
+响应包含 `storedBefore`、`storedAfter`、`savedBytes` 与 `ratio`。Linux/macOS 上返回 `supported: false`，
+请改用文件系统级压缩（btrfs/zfs/APFS）。`apk_vm` 工具中对应 `clean_storage` 的 `compress-avd`/`decompress-avd`。
+
+
 
 ## 十三、常见问题
 

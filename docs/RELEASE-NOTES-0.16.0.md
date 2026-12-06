@@ -14,6 +14,15 @@ Release date: 2026-12-06
 - **Corrupt snapshot debris is bounded.** Quarantined quick-boot snapshot sets are pruned to the
   newest copy per AVD, so recurring corruption can no longer grow the AVD by tens of GB.
 
+## AVD folder compression (Windows/NTFS)
+
+`POST /apk-vm/storage` now accepts `compress-avd` and `decompress-avd`. They use the Windows
+NTFS `compact.exe` utility to compress the AVD folder in place: the emulator keeps using the same
+files, the guest is untouched, and the operation is reversible with `decompress-avd`. The response
+reports `storedBefore`, `storedAfter`, `savedBytes` and `ratio`; on non-Windows hosts the action
+returns `supported: false`. `quickBoot` is now a hot setting: toggling it in the plugin settings
+page applies immediately without reloading the plugin.
+
 ## Verification
 
 - `npm run check` exit 0 (`check-version: ok (0.16.0)`).

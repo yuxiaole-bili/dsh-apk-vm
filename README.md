@@ -601,6 +601,26 @@ card uses the same endpoint.
   with `timeoutMs`) instead of blocking for the full boot timeout; the VM keeps booting.
 - `apk_vm` tool actions: `storage`, `clean_storage` (`storageAction`, `avdName`, `confirm`).
 
+### Compressing AVD files (Windows/NTFS)
+
+On Windows the AVD directory can be compressed in place with `compact.exe`. The operation is
+transparent and reversible: the emulator keeps using the same files, boot times and guest data are
+unaffected, and the on-disk footprint typically drops by 2-4x. Trigger it from the panel Storage card
+or through the API:
+
+```bash
+curl -X POST http://127.0.0.1:59480/apk-vm/storage -H "content-type: application/json" -d '{"action":"compress-avd"}'
+curl -X POST http://127.0.0.1:59480/apk-vm/storage -H "content-type: application/json" -d '{"action":"decompress-avd"}'
+```
+
+The response reports `storedBefore`, `storedAfter`, `savedBytes` and `ratio`. On Linux and macOS the
+action returns `supported: false`; use filesystem-level compression (btrfs/zfs/APFS) instead.
+
+The same two actions are available through the `apk_vm` tool as
+`clean_storage` with `storageAction: "compress-avd"` / `"decompress-avd"`.
+
+
+
 ## Network controls
 
 `GET /apk-vm/network` returns the guest addresses, current proxy, DNS, hosts count, mode,
@@ -1516,7 +1536,7 @@ Most runtime settings can also be edited from that plugin page (the
 `autoStart`, `prewarm`, `frameFps`, `autoSetup`, `autoReinstall`,
 `memoryGuard`, `maxInstances`, `sharedResident`, `sharedSuspendAfterMs`,
 `sharedStopAfterMs`, `armTranslation`, `lockEnforcement`, `lockControl`,
-`quickBoot` and `dataPartitionMb`. Updates are stored in `<dataDir>/.apk-vm/plugin-settings.json`
+`dataPartitionMb`. Updates are stored in `<dataDir>/.apk-vm/plugin-settings.json`
 and survive plugin reloads; the row config in `cordis.patch.yml` still acts as
 the default for keys the overlay does not set.
 
