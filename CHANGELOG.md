@@ -1,7 +1,7 @@
 # Changelog
 
 ## 0.16.0 — 2026-12-06
-- **Hot quick-boot switch and reversible AVD compression.** `quickBoot` now applies instantly from the plugin settings page (no reload); `POST /apk-vm/storage` gains `compress-avd`/`decompress-avd`, using the Windows NTFS `compact.exe` to shrink an AVD folder in place (transparent, reversible, no guest changes). New in this pass: `compact-userdata` rewrites the writable `userdata-qemu.img.qcow2` overlay with `qemu-img` (typically 10–20% smaller; the VM must be stopped and the previous overlay is kept as a `.bak-<stamp>` copy).
+- **Hot quick-boot switch and reversible AVD compression.** `quickBoot` now applies instantly from the plugin settings page (no reload); `POST /apk-vm/storage` gains `compress-avd`/`decompress-avd`, using the Windows NTFS `compact.exe` to shrink an AVD folder in place (transparent, reversible, no guest changes; measured 10.68 GB -> 4.45 GB, 2.4x, on the 720x1280 Android 14 image). New in this pass: `compact-userdata` rewrites the writable `userdata-qemu.img.qcow2` overlay with `qemu-img` (typically 10–20% smaller; the VM must be stopped and the previous overlay is kept as a `.bak-<stamp>` copy).
 - **Shared userdata base (Windows).** `build-shared-base` turns a stopped data image into `<avdRoot>\_shared\base.qcow2`; with `sharedUserdataBase: true` new AVDs get a small copy-on-write `userdata-qemu.img.qcow2` overlay backed by it, so many instances share one data base. Requires `qemu-img` from the emulator directory; rebuild the base to ship app updates to every instance.
 
 ### Added
@@ -16,6 +16,10 @@
 
 - Quarantined (corrupt) quick-boot snapshot sets are pruned to the newest copy per AVD instead of
   accumulating multi-GB `ram.img` copies (one AVD had grown to ~17 GB of stale snapshots).
+- With `quickBoot: false`, a stopped VM now also drops the emulator's file-backed guest-RAM image
+  (`snapshots/default_boot/ram.img`, ~2.5 GB for the 720x1280 image). The emulator writes it on
+  every boot even with `-no-snapshot`/`-no-snapstorage`/`-feature -FastSnapshotV1`, so a de-quick-booted
+  AVD kept the image until now; it is recreated on the next boot and pruned again on stop.
 - `clean_storage corrupt-snapshots` keeps working for active AVDs and reports the freed bytes.
 ## 0.15.0 — 2026-11-30
 

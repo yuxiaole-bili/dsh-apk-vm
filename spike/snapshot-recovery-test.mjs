@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync, ex
 import os from 'node:os';
 import path from 'node:path';
 
-import { AndroidVm } from '../lib/android.js';
+import { AndroidVm, pruneUnusedQuickBootSnapshot } from '../lib/android.js';
 
 const root = mkdtempSync(path.join(os.tmpdir(), 'apk-vm-snapshot-recovery-'));
 process.env.ANDROID_AVD_HOME = path.join(root, 'avd');
@@ -17,8 +17,8 @@ const avdName = 'dsh_snapshot_test';
 const avdDir = path.join(avdHome, `${avdName}.avd`);
 const snapDir = path.join(avdDir, 'snapshots', 'default_boot');
 
-function makeVm() {
-  return new AndroidVm({ avdName, quickBoot: true, snapshotName: 'default_boot', spawnEmulator: false });
+function makeVm(options = {}) {
+  return new AndroidVm({ avdName, quickBoot: true, snapshotName: 'default_boot', spawnEmulator: false, ...options });
 }
 
 function writeSnapshot({ pbSize = 4096, ramSize = 256 * 1024 * 1024, pbAgeMs = 0, ramAgeMs = 0 } = {}) {
@@ -83,6 +83,30 @@ try {
 
   // Quarantining again is a no-op (nothing to move).
   assert.equal(vm._quarantineSnapshot('corrupt'), null, 'second quarantine is a no-op');
+
+  // quickBoot disabled: the emulator still writes a file-backed RAM image
+  // (~2.5 GB ram.img) on every boot; reclaim it when the VM stops, but never
+  // touch named snapshots stored alongside it.
+  {
+    rmSync(path.join(avdDir, 'snapshots'), { recursive: true, force: true });
+    const autoDir = path.join(avdDir, 'snapshots', 'default_boot');
+    const namedDir = path.join(avdDir, 'snapshots', 'warm-1');
+    mkdirSync(autoDir, { recursive: true });
+    mkdirSync(namedDir, { recursive: true });
+    writeFileSync(path.join(autoDir, 'ram.img'), Buffer.alloc(2048, 7));
+    writeFileSync(path.join(namedDir, 'ram.img'), Buffer.alloc(2048, 7));
+    const coldVm = makeVm({ quickBoot: false });
+    assert.equal(coldVm._pruneUnusedSnapshotDir(), true, 'quickBoot disabled prunes the auto snapshot dir');
+    assert.equal(existsSync(autoDir), false, 'auto quick-boot snapshot dir was removed');
+    assert.equal(existsSync(namedDir), true, 'named snapshot dir is kept');
+    assert.equal(coldVm._pruneUnusedSnapshotDir(), false, 'second prune is a no-op');
+    assert.equal(makeVm()._pruneUnusedSnapshotDir(), false, 'quickBoot enabled keeps the snapshot dir');
+    // The standalone helper used by the method is also safe to call directly.
+    mkdirSync(autoDir, { recursive: true });
+    assert.equal(pruneUnusedQuickBootSnapshot(avdDir, { quickBoot: false }), true, 'helper prunes when quickBoot is off');
+    assert.equal(pruneUnusedQuickBootSnapshot(avdDir, { quickBoot: true }), false, 'helper is a no-op when quickBoot is on');
+    console.log('PASS quickBoot-disabled snapshot pruning');
+  }
 
   // status() surfaces the recovery record (no device probes needed for this shape).
   const status = vm._snapshot();

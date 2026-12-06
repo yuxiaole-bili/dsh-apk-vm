@@ -619,6 +619,19 @@ action returns `supported: false`; use filesystem-level compression (btrfs/zfs/A
 The same two actions are available through the `apk_vm` tool as
 `clean_storage` with `storageAction: "compress-avd"` / `"decompress-avd"`.
 
+Measured on the 720x1280 Android 14 image: 10.68 GB logical -> 4.45 GB stored
+(2.4x) while the VM is running and 1.8 GB while it is stopped (see below).
+
+The emulator also creates a file-backed guest-RAM image at
+`snapshots/default_boot/ram.img` (~2.5 GB for the 720x1280 image) on every
+boot, even with snapshots disabled; `-no-snapshot`, `-no-snapstorage` and
+`-feature -FastSnapshotV1` do not prevent it (QEMU maps guest RAM through it:
+`-mem-path ...ram.img`). With `quickBoot: false` the plugin deletes that unused
+snapshot directory when the VM stops, so a stopped AVD keeps the compressed
+footprint instead of carrying the unused image. While the emulator runs the
+image is required and counts as allocated disk; it is compressed together with
+the rest of the AVD (it does not shrink much because it holds live RAM).
+
 ### Compacting the userdata overlay
 
 The writable `userdata-qemu.img.qcow2` overlay grows as the guest writes; deleting files in the

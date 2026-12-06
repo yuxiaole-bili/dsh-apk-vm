@@ -13,6 +13,11 @@ Release date: 2026-12-06
   prefer cold starts and less disk. Both are in the plugin settings page.
 - **Corrupt snapshot debris is bounded.** Quarantined quick-boot snapshot sets are pruned to the
   newest copy per AVD, so recurring corruption can no longer grow the AVD by tens of GB.
+- **No stray quick-boot RAM image when quick boot is off.** The emulator always writes a
+  file-backed guest RAM image (`snapshots/<name>/ram.img`, ~2.5 GB on the 720x1280 image) on
+  every boot, even with `-no-snapshot`. When `quickBoot: false` the plugin now deletes that
+  auto snapshot directory when the VM stops (named snapshots in sibling directories are kept),
+  which saves about 2.5 GB per AVD while the VM is stopped.
 
 ## AVD folder compression (Windows/NTFS)
 
@@ -33,6 +38,12 @@ page applies immediately without reloading the plugin.
   33.1 GB → 48.2 GB).
 - Storage cleanup: `clean_storage corrupt-snapshots` removed 12.8 GB of stale quarantine copies
   (5 sets) while the VM kept running from the active snapshot.
+- `node spike/snapshot-recovery-test.mjs` covers the quick-boot RAM-image prune (auto snapshot
+  directory removed only when `quickBoot: false`; named snapshots kept; idempotent).
+- NTFS compression on the 720x1280 AVD: 11.46 GB logical / 4.77 GB stored before; after
+  compressing and deleting the unused snapshot while stopped: 8.78 GB logical / 2.09 GB
+  stored; after the next boot (the emulator rebuilds its RAM image) 10.68 GB logical /
+  4.45 GB stored while running. Roughly 2.4x smaller on disk, and about 2 GB while stopped.
 
 ## Upgrade notes
 
@@ -41,6 +52,8 @@ existing AVD: stop the VM, delete `userdata-qemu.img`, `userdata-qemu.img.qcow2`
 `cache.img.qcow2`, set `dataPartitionMb`, then start the VM (the guest is reset to factory data).
 To free the snapshot set without resetting data, set `quickBoot: false` and remove the
 `snapshots/<name>` directory while the VM is stopped.
+With `quickBoot: false` the plugin now removes the auto snapshot directory on every stop
+(named snapshots are kept), so the manual cleanup above is no longer necessary.
 
 ## Install
 
