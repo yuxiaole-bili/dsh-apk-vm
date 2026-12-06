@@ -135,6 +135,7 @@ curl -X POST http://127.0.0.1:53982/apk-vm/vm \
 | `armTranslation` | `false` | 使用 Google APIs 镜像，启用 ARM64 转译 |
 | `avdRoot` | `%USERPROFILE%\.android\avd` | AVD 物理存放根目录；指向其他盘可避免多 GB 的 AVD 占用系统盘（已有 AVD 可移动后改 `.ini` 的 `path=`）。 |
 | `dataPartitionMb` | `6144` | 新建 AVD 的 data 分区大小（MB，1024–16384）。模拟器会按该值创建完整大小的 `userdata-qemu.img`，调小可显著缩小新虚拟机体积；已有 AVD 需重置数据才生效。 |
+| `sharedUserdataBase` | `false` | 仅 Windows：新建 AVD 使用写时复制的 `userdata-qemu.img.qcow2` 覆盖层，backing 为 `<avdRoot>\_shared\base.qcow2`（先用 `build-shared-base` 生成）。 |
 | `quickBoot` | `true` | 是否保存 quick-boot 快照。设为 `false` 后不再保存快照：启动变慢（冷启动约 20–30 秒），但不再占用多 GB 的 `ram.img`/`ram.bin`。 |
 | `systemImage` | 自动 | 指定系统镜像（覆盖 `armTranslation` 的选择） |
 | `autoReinstall` | `true` | 记住已装 APK，重建实例后自动重装 |
@@ -286,6 +287,18 @@ curl -X POST http://127.0.0.1:59480/apk-vm/storage -H "content-type: application
 ### 压缩 userdata 覆盖层
 
 可写的 `userdata-qemu.img.qcow2` 覆盖层会随 guest 写入而膨胀，guest 内删文件不会自动回收。`POST /apk-vm/storage` 传 `{"action":"compact-userdata","confirm":true}` 会用 `qemu-img convert` 重写覆盖层（保留 raw backing 镜像），通常回收 10–20%。需先停止 VM；旧覆盖层会保留为 `userdata-qemu.img.qcow2.bak-<时间戳>`（只保留最新一份）。工具中对应 `clean_storage` 的 `storageAction: "compact-userdata"` + `confirm: true`。
+另可加 `"compress": true` 让 `qemu-img convert -c` 写入 zlib 压缩簇；Android 镜像大部分是稀疏零簇，额外收益通常不到 1%。
+
+### 共享 userdata 基座（仅 Windows）
+
+新建每台额外虚拟机都会复制整块 6GB data 镜像。Windows 主机可以保留一份写时复制基座，给每个新 AVD 一个很小的覆盖层：
+
+1. 停止要作为基座的虚拟机（默认 `default`）。
+2. `POST /apk-vm/storage`：`{"action":"build-shared-base","confirm":true,"instance":"default"}`，从停止 AVD 的 `userdata-qemu.img` 生成 `<avdRoot>\_shared\base.qcow2`。
+3. 在插件配置/设置页打开 `sharedUserdataBase: true` 并重载插件。之后新建的 AVD 使用空 `userdata-qemu.img.qcow2` 覆盖层，backing 指向 `..\_shared\base.qcow2`，每实例只存增量。
+4. 需要让所有实例继承新装应用时，重新生成基座。
+
+工具等价：`clean_storage` + `storageAction: "build-shared-base"` + `confirm: true`（需 Windows 与 emulator 目录的 qemu-img）。
 
 
 

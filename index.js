@@ -53,6 +53,7 @@ import {
   cleanCrashDumps,
   compactAvdFolder,
   compactUserdataOverlays,
+  buildUserdataBase,
   formatBytes,
 } from './lib/storage.js';
 import { buildApksFromAab, aabInfo, detectBundletool } from './lib/aab.js';
@@ -437,6 +438,7 @@ const PLUGIN_SETTING_SPECS = [
   { key: 'lockEnforcement', type: 'select', default: 'all', options: ['all', 'agents', 'off'], group: 'ownership' },
   { key: 'lockControl', type: 'select', default: 'all', options: ['all', 'user'], group: 'ownership' },
   { key: 'quickBoot', type: 'boolean', default: true, group: 'runtime' },
+  { key: 'sharedUserdataBase', type: 'boolean', default: false, group: 'runtime' },
   { key: 'dataPartitionMb', type: 'number', default: 6144, min: 1024, max: 16384, group: 'runtime' },
 ];
 
@@ -536,7 +538,22 @@ function resolveQemuImgPath(emulatorPath) {
   return existsSync(candidate) ? candidate : null;
 }
 
-async function compactUserdataForPlugin(instanceManager, cfg, avdRoot) {
+async function buildSharedUserdataBaseForPlugin(instanceManager, cfg, avdRoot, instanceId = "default") {
+  const id = String(instanceId || "default");
+  const entry = instanceManager ? instanceManager.list().find((item) => item.id === id) : null;
+  if (entry && entry.state && entry.state !== "stopped" && entry.state !== "error") {
+    throw new Error(`stop the VM before building its shared userdata base: ${id} is ${entry.state}`);
+  }
+  const emulatorPath = (instanceManager && instanceManager.emulatorPath) || cfg.emulatorPath;
+  const qemuImg = resolveQemuImgPath(emulatorPath);
+  if (!qemuImg) throw new Error("qemu-img is required to build a shared userdata base");
+  const baseAvd = (instanceManager && instanceManager.baseAvdName) || cfg.avdName || "dsh_apk";
+  const avd = (entry && entry.avdName) || (id === "default" ? baseAvd : `${baseAvd}_${id}`);
+  const rootDir = avdRoot || (instanceManager && instanceManager.avdRoot) || undefined;
+  return buildUserdataBase({ avdRoot: rootDir, qemuImg, avd });
+}
+
+async function compactUserdataForPlugin(instanceManager, cfg, avdRoot, { compress = false } = {}) {
   const running = instanceManager && typeof instanceManager.list === 'function'
     ? instanceManager.list().filter((entry) => entry && entry.state && entry.state !== 'stopped' && entry.state !== 'error')
     : [];
@@ -547,7 +564,7 @@ async function compactUserdataForPlugin(instanceManager, cfg, avdRoot) {
   const qemuImg = resolveQemuImgPath(emulatorPath);
   if (!qemuImg) throw new Error('qemu-img was not found next to emulatorPath; set emulatorPath in the plugin config');
   const targetRoot = avdRoot || (instanceManager && instanceManager.avdRoot) || process.env.ANDROID_AVD_HOME || path.join(os.homedir(), '.android', 'avd');
-  return compactUserdataOverlays({ avdRoot: targetRoot, qemuImg });
+  return compactUserdataOverlays({ avdRoot: targetRoot, qemuImg, compress: compress === true });
 }
 
 export function apply(ctx, config = {}) {
@@ -645,6 +662,7 @@ export function apply(ctx, config = {}) {
           baseAvdName: cfg.avdName || 'dsh_apk',
           avdRoot: avdRoot || undefined,
           dataPartitionMb: cfg.dataPartitionMb || undefined,
+          sharedUserdataBase: cfg.sharedUserdataBase === true,
           namesFile: defaultInstanceNamesPath(dataRoot),
           maxInstances: cfg.maxInstances || 3,
           // Memory guard + optional lite hardware profile (see lib/memory.js).
@@ -3004,7 +3022,10 @@ export function apply(ctx, config = {}) {
           });
         } else if (action === 'compact-userdata') {
           if (body.confirm !== true) throw new Error('userdata overlay compaction requires confirm:true');
-          result = await compactUserdataForPlugin(instanceManager, cfg, avdRoot || undefined);
+          result = await compactUserdataForPlugin(instanceManager, cfg, avdRoot || undefined, { compress: body.compress === true });
+        } else if (action === 'build-shared-base') {
+          if (body.confirm !== true) throw new Error('building the shared userdata base requires confirm:true');
+          result = await buildSharedUserdataBaseForPlugin(instanceManager, cfg, avdRoot || undefined, body.instance || "default");
         } else {
           throw new Error(`unsupported storage action: ${action || '(missing)'}`);
         }
@@ -6017,13 +6038,13 @@ export function apply(ctx, config = {}) {
         flowId: { type: 'string', description: 'flow_replay: saved flow id from flow_list.' },
         storageAction: {
           type: 'string',
-          description: 'clean_storage: temp|snapshots|orphan-avds|corrupt-snapshots|crash-dumps|compact-userdata|compress-avd|decompress-avd.',
+          description: 'clean_storage: temp|snapshots|orphan-avds|corrupt-snapshots|crash-dumps|compact-userdata|build-shared-base|compress-avd|decompress-avd. compact-userdata also accepts compress=true (zlib-compressed qcow2 clusters; usually a sub-1% gain on sparse Android images).',
         },
         avdName: { type: 'string', description: 'clean_storage snapshots: target AVD (defaults to the active AVD).' },
         confirm: {
           type: 'boolean',
           description:
-            'Destructive actions require confirm=true: destroy_instance, and clean_storage snapshots/orphan-avds/corrupt-snapshots/crash-dumps/compact-userdata/compress-avd/decompress-avd.',
+            'Destructive actions require confirm=true: destroy_instance, and clean_storage snapshots/orphan-avds/corrupt-snapshots/crash-dumps/compact-userdata/build-shared-base/compress-avd/decompress-avd.',
         },
         networkAction: { type: 'string', description: 'network: info|mode|dns|hosts|test|validate|pcap|proxy|forward-add|forward-remove|reverse-add|reverse-remove|reverse-list.' },
         networkMode: { type: 'string', description: 'network mode: isolated|shared.' },
@@ -6573,7 +6594,10 @@ export function apply(ctx, config = {}) {
           });
         } else if (storageAction === 'compact-userdata') {
           if (args.confirm !== true) throw new Error('clean_storage compact-userdata requires confirm=true');
-          result = await compactUserdataForPlugin(instanceManager, cfg, avdRoot || undefined);
+          result = await compactUserdataForPlugin(instanceManager, cfg, avdRoot || undefined, { compress: args.compress === true });
+        } else if (storageAction === 'build-shared-base') {
+          if (args.confirm !== true) throw new Error('clean_storage build-shared-base requires confirm=true');
+          result = await buildSharedUserdataBaseForPlugin(instanceManager, cfg, avdRoot || undefined, args.instance || "default");
         } else throw new Error(`unsupported storageAction: ${storageAction}`);
         return {
           ok: true,

@@ -62,6 +62,16 @@ typically reclaims 10–20% of the overlay size. The VM must be stopped first an
 overlay is preserved as `userdata-qemu.img.qcow2.bak-<stamp>` (only the newest backup is kept).
 The tool equivalent is `clean_storage` with `storageAction: "compact-userdata"`.
 
+## Shared userdata base (Windows)
+
+`POST /apk-vm/storage` with `{"action":"build-shared-base","confirm":true}` writes
+`<avdRoot>\_shared\base.qcow2` from the data image of a stopped AVD. Setting
+`sharedUserdataBase: true` makes newly created AVDs start from that base through a small
+copy-on-write `userdata-qemu.img.qcow2` overlay, so many instances share one data base.
+Requires `qemu-img` from the emulator directory (Windows). Rebuild the base after app updates.
+
+Tool equivalent: `clean_storage` with `storageAction: "build-shared-base"`.
+
 ## Known issues
 
 - `dataPartitionMb` only affects AVDs created afterwards (or data resets); moving/shrinking an

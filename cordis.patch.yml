@@ -23,6 +23,7 @@
         accel: auto
         requireAccel: true
         quickBoot: true
+# sharedUserdataBase: false   # Windows: share <avdRoot>\_shared\base.qcow2 across new AVDs
         snapshotName: default_boot
         saveSnapshotAfterBoot: true
         # PNG fallback target frame rate (1-10); the H.264 stream below is 60.

@@ -9,6 +9,7 @@ import {
   cleanOrphanAvds,
   compactAvdFolder,
   compactUserdataOverlays,
+  buildUserdataBase,
 } from '../lib/storage.js';
 
 let checks = 0;
@@ -85,6 +86,7 @@ async function main() {
 
   ok(typeof compactAvdFolder === 'function', 'compactAvdFolder is exported');
   ok(typeof compactUserdataOverlays === 'function', 'compactUserdataOverlays is exported');
+ok(typeof buildUserdataBase === 'function', 'buildUserdataBase is exported');
 
   console.log(`storage-clean: ${checks} checks passed`);
 }

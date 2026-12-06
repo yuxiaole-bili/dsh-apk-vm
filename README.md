@@ -627,6 +627,24 @@ rewrites the overlay with `qemu-img convert` while keeping its raw backing image
 reclaiming 10–20%. The VM must be stopped first; the previous overlay is kept as a
 `userdata-qemu.img.qcow2.bak-<stamp>` copy (the newest backup is kept). The tool equivalent is
 `clean_storage` with `storageAction: "compact-userdata"` and `confirm: true`.
+Add `"compress": true` to also write zlib-compressed qcow2 clusters (`qemu-img convert -c`);
+Android images are mostly sparse zeros, so the extra gain is usually below 1%.
+
+### Sharing one userdata base across instances (Windows)
+
+Every extra VM normally copies the whole 6 GB data image. On Windows you can keep one
+copy-on-write base and give each new AVD a small overlay instead:
+
+1. Stop the VM whose data should become the base (`default` by default).
+2. `POST /apk-vm/storage` with `{"action":"build-shared-base","confirm":true,"instance":"default"}`.
+   This writes `<avdRoot>\_shared\base.qcow2` from the data image of the stopped AVD.
+3. Enable `sharedUserdataBase: true` in the plugin config (or the settings page) and reload the plugin.
+   New AVDs then start with an empty `userdata-qemu.img.qcow2` overlay backed by
+   `..\_shared\base.qcow2`; only guest writes are stored per instance.
+4. Rebuild the base after installing or updating apps that every instance should inherit.
+
+The tool equivalent is `clean_storage` with `storageAction: "build-shared-base"` and
+`confirm: true`. Requires `qemu-img` from the Android emulator directory (Windows only).
 
 
 
@@ -821,6 +839,7 @@ config:
   lockControl: all                 # all | user (who may lock/unlock a VM)
   # avdRoot: 'D:/Android/avd'       # physical AVD root (default: ~/.android/avd)
   # dataPartitionMb: 4096           # data partition for NEW AVDs (default 6144)
+# sharedUserdataBase: false    # Windows: new AVDs share <avdRoot>\_shared\base.qcow2
   # armTranslation: true         # use the Google APIs image (libndk_translation + arm64-v8a ABIs)
   allowRemote: false               # reject non-loopback VM API clients
   autoSetup: true                  # zero-config first run: auto-provision JDK 17 + SDK + image + AVD
@@ -918,6 +937,7 @@ All keys are optional; defaults are shown in the **Default** column.
 | `armTranslation` | `false` | Use the Google APIs system image (`system-images;android-34;google_apis;x86_64`), which ships Google's `libndk_translation.so` and the `arm64-v8a` ABI so arm64-only APKs install and run on the x86_64 emulator. An explicit `systemImage` wins over this flag. |
 | `avdRoot` | `%USERPROFILE%\.android\avd` | Physical AVD root directory. Point it at another drive to keep multi-GB AVDs off the system disk; existing AVDs can be moved and their `.ini` `path=` updated. Applies to new AVDs, snapshots, storage accounting and the emulator process (`ANDROID_AVD_HOME`). Also accepts `avdHome` as an alias. |
 | `dataPartitionMb` | `6144` | Data-partition size (MB, 1024–16384) written into AVDs created from now on. The emulator allocates a full-size `userdata-qemu.img`, so lowering it shrinks new VMs; an existing AVD needs a data reset. |
+| `sharedUserdataBase` | `false` | Windows only: new AVDs get a copy-on-write `userdata-qemu.img.qcow2` overlay backed by `<avdRoot>\_shared\base.qcow2` (build it with `build-shared-base`). Requires `qemu-img` from the emulator directory. |
 | `allowRemote` | `false` | Allow non-loopback clients to reach `/apk-vm/*` and `/apk-vm/ws` (only behind your own authenticated proxy). |
 | `allowSetupDownloads` | `false` | Allow the Environment card's `install-image` action to run `sdkmanager --install` (large download). |
 | `autoSetup` | `true` | Provision a missing JDK 17 / SDK packages / system image / AVD automatically on first use (roughly 2.5 GB on a cold machine). Set `false` to keep setup manual. |
