@@ -8,6 +8,7 @@ import {
   cleanCrashDumps,
   cleanOrphanAvds,
   compactAvdFolder,
+  compactUserdataOverlays,
 } from '../lib/storage.js';
 
 let checks = 0;
@@ -83,6 +84,7 @@ async function main() {
   eq(await fsp.stat(path.join(avdRoot, 'dsh_apk_active.avd')).then(() => true).catch(() => false), true, 'cleanOrphanAvds: active AVD kept');
 
   ok(typeof compactAvdFolder === 'function', 'compactAvdFolder is exported');
+  ok(typeof compactUserdataOverlays === 'function', 'compactUserdataOverlays is exported');
 
   console.log(`storage-clean: ${checks} checks passed`);
 }

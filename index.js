@@ -52,6 +52,7 @@ import {
   cleanCorruptSnapshots,
   cleanCrashDumps,
   compactAvdFolder,
+  compactUserdataOverlays,
   formatBytes,
 } from './lib/storage.js';
 import { buildApksFromAab, aabInfo, detectBundletool } from './lib/aab.js';
@@ -528,6 +529,27 @@ function hotSettingKeysFor(patch) {
  * @param ctx cordis host context.
  * @param config optional row config: { roots, adbPath, sdkRoot, emulatorPath, avdName, serial, spawnEmulator }.
  */
+function resolveQemuImgPath(emulatorPath) {
+  if (!emulatorPath) return null;
+  const binary = process.platform === 'win32' ? 'qemu-img.exe' : 'qemu-img';
+  const candidate = path.join(path.dirname(String(emulatorPath)), binary);
+  return existsSync(candidate) ? candidate : null;
+}
+
+async function compactUserdataForPlugin(instanceManager, cfg, avdRoot) {
+  const running = instanceManager && typeof instanceManager.list === 'function'
+    ? instanceManager.list().filter((entry) => entry && entry.state && entry.state !== 'stopped' && entry.state !== 'error')
+    : [];
+  if (running.length) {
+    throw new Error(`stop the VM before compacting its userdata overlay: ${running.map((entry) => entry.id).join(', ')}`);
+  }
+  const emulatorPath = (instanceManager && instanceManager.emulatorPath) || (cfg && cfg.emulatorPath) || null;
+  const qemuImg = resolveQemuImgPath(emulatorPath);
+  if (!qemuImg) throw new Error('qemu-img was not found next to emulatorPath; set emulatorPath in the plugin config');
+  const targetRoot = avdRoot || (instanceManager && instanceManager.avdRoot) || process.env.ANDROID_AVD_HOME || path.join(os.homedir(), '.android', 'avd');
+  return compactUserdataOverlays({ avdRoot: targetRoot, qemuImg });
+}
+
 export function apply(ctx, config = {}) {
   const cfg = config && typeof config === 'object' ? config : {};
   activePluginConfig = cfg;
@@ -2980,6 +3002,9 @@ export function apply(ctx, config = {}) {
             avdRoot: avdRoot || undefined,
             decompress: action === 'decompress-avd',
           });
+        } else if (action === 'compact-userdata') {
+          if (body.confirm !== true) throw new Error('userdata overlay compaction requires confirm:true');
+          result = await compactUserdataForPlugin(instanceManager, cfg, avdRoot || undefined);
         } else {
           throw new Error(`unsupported storage action: ${action || '(missing)'}`);
         }
@@ -5992,13 +6017,13 @@ export function apply(ctx, config = {}) {
         flowId: { type: 'string', description: 'flow_replay: saved flow id from flow_list.' },
         storageAction: {
           type: 'string',
-          description: 'clean_storage: temp|snapshots|orphan-avds|corrupt-snapshots|crash-dumps|compress-avd|decompress-avd.',
+          description: 'clean_storage: temp|snapshots|orphan-avds|corrupt-snapshots|crash-dumps|compact-userdata|compress-avd|decompress-avd.',
         },
         avdName: { type: 'string', description: 'clean_storage snapshots: target AVD (defaults to the active AVD).' },
         confirm: {
           type: 'boolean',
           description:
-            'Destructive actions require confirm=true: destroy_instance, and clean_storage snapshots/orphan-avds/corrupt-snapshots/crash-dumps.',
+            'Destructive actions require confirm=true: destroy_instance, and clean_storage snapshots/orphan-avds/corrupt-snapshots/crash-dumps/compact-userdata/compress-avd/decompress-avd.',
         },
         networkAction: { type: 'string', description: 'network: info|mode|dns|hosts|test|validate|pcap|proxy|forward-add|forward-remove|reverse-add|reverse-remove|reverse-list.' },
         networkMode: { type: 'string', description: 'network mode: isolated|shared.' },
@@ -6546,6 +6571,9 @@ export function apply(ctx, config = {}) {
             avdRoot: avdRoot || undefined,
             decompress: storageAction === 'decompress-avd',
           });
+        } else if (storageAction === 'compact-userdata') {
+          if (args.confirm !== true) throw new Error('clean_storage compact-userdata requires confirm=true');
+          result = await compactUserdataForPlugin(instanceManager, cfg, avdRoot || undefined);
         } else throw new Error(`unsupported storageAction: ${storageAction}`);
         return {
           ok: true,

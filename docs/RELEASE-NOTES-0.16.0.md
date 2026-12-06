@@ -54,6 +54,14 @@ dsh plugin --profile web add dsh-apk-vm@0.16.0
 - 磁盘占用控制：`dataPartitionMb` 决定新建 AVD 的 data 分区大小；`quickBoot: false` 不保存快照（更省磁盘、冷启动变慢）。两者都可在插件设置页修改。
 - 损坏快照只保留最新隔离副本，避免重复损坏时快照备份无限膨胀；`clean_storage corrupt-snapshots` 会返回实际释放量。
 
+## Userdata overlay compaction
+
+`POST /apk-vm/storage` with `{"action":"compact-userdata","confirm":true}` rewrites the writable
+`userdata-qemu.img.qcow2` overlay with `qemu-img convert` while keeping its raw backing image; it
+typically reclaims 10–20% of the overlay size. The VM must be stopped first and the previous
+overlay is preserved as `userdata-qemu.img.qcow2.bak-<stamp>` (only the newest backup is kept).
+The tool equivalent is `clean_storage` with `storageAction: "compact-userdata"`.
+
 ## Known issues
 
 - `dataPartitionMb` only affects AVDs created afterwards (or data resets); moving/shrinking an

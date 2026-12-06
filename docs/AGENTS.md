@@ -216,7 +216,7 @@ which can fit a third VM.
   retrying the same action.
 - Destructive actions need explicit confirmation: `destroy_instance` requires `confirm: true`,
   and `clean_storage` requires `confirm: true` for `snapshots`, `orphan-avds`,
-  `corrupt-snapshots`, `crash-dumps`, and the reversible AVD folder compression actions `compress-avd`/`decompress-avd` (Windows/NTFS only). Never set `confirm` before checking the instance name
+  `corrupt-snapshots`, `crash-dumps`, and the reversible AVD folder compression actions `compress-avd`/`decompress-avd` (Windows/NTFS only). The reversible overlay compaction action `compact-userdata` also requires `confirm: true` and needs the VM stopped. Never set `confirm` before checking the instance name
   and the reported reclaimable bytes.
 - An action that has to boot a VM now fails after about 120 s (explicit `start`: 180 s) with an
   actionable error instead of blocking for the 20-minute boot timeout; inspect `state`/

@@ -283,6 +283,10 @@ curl -X POST http://127.0.0.1:59480/apk-vm/storage -H "content-type: application
 响应包含 `storedBefore`、`storedAfter`、`savedBytes` 与 `ratio`。Linux/macOS 上返回 `supported: false`，
 请改用文件系统级压缩（btrfs/zfs/APFS）。`apk_vm` 工具中对应 `clean_storage` 的 `compress-avd`/`decompress-avd`。
 
+### 压缩 userdata 覆盖层
+
+可写的 `userdata-qemu.img.qcow2` 覆盖层会随 guest 写入而膨胀，guest 内删文件不会自动回收。`POST /apk-vm/storage` 传 `{"action":"compact-userdata","confirm":true}` 会用 `qemu-img convert` 重写覆盖层（保留 raw backing 镜像），通常回收 10–20%。需先停止 VM；旧覆盖层会保留为 `userdata-qemu.img.qcow2.bak-<时间戳>`（只保留最新一份）。工具中对应 `clean_storage` 的 `storageAction: "compact-userdata"` + `confirm: true`。
+
 
 
 ## 十三、常见问题

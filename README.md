@@ -619,6 +619,15 @@ action returns `supported: false`; use filesystem-level compression (btrfs/zfs/A
 The same two actions are available through the `apk_vm` tool as
 `clean_storage` with `storageAction: "compress-avd"` / `"decompress-avd"`.
 
+### Compacting the userdata overlay
+
+The writable `userdata-qemu.img.qcow2` overlay grows as the guest writes; deleting files in the
+guest does not reclaim it. `POST /apk-vm/storage` with `{"action":"compact-userdata","confirm":true}`
+rewrites the overlay with `qemu-img convert` while keeping its raw backing image, typically
+reclaiming 10–20%. The VM must be stopped first; the previous overlay is kept as a
+`userdata-qemu.img.qcow2.bak-<stamp>` copy (the newest backup is kept). The tool equivalent is
+`clean_storage` with `storageAction: "compact-userdata"` and `confirm: true`.
+
 
 
 ## Network controls
