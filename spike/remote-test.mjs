@@ -67,6 +67,8 @@ async function runChecks() {
 // ---------------------------------------------------------------------------
 
 const routes = new Map();
+const routeAuth = new Map();
+const upgradeAuth = new Map();
 const disposers = [];
 let tool = null;
 const pushDisposer = (dispose) => {
@@ -76,9 +78,13 @@ const webServer = {
   getOrigin: () => 'http://127.0.0.1:0',
   register: (entry) => {
     routes.set(entry.path, entry.handler);
+    routeAuth.set(entry.path, entry.auth);
     return () => routes.delete(entry.path);
   },
-  registerUpgrade: () => () => {},
+  registerUpgrade: (entry) => {
+    upgradeAuth.set(entry.path, entry.auth);
+    return () => upgradeAuth.delete(entry.path);
+  },
 };
 const hostCtx = {
   get: () => undefined,

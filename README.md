@@ -47,7 +47,7 @@ same-origin, loopback-only debug HTTP API and an `apk_vm` Agent tool.
 > 当前 **Windows x64 与 Linux x86_64（headless）为端到端已验证平台**；macOS 仅做探测/CI
 > 覆盖，详见 `docs/LINUX-E2E.md`。
 
-**Status:** `0.15.0` · Apache-2.0 · no npm runtime dependencies · no build step.
+**Status:** `0.16.1` · Apache-2.0 · no npm runtime dependencies · no build step.
 
 This is an open-source DSH plugin published on npm as **`dsh-apk-vm`**. Repository:
 [github.com/yuxiaole-bili/dsh-apk-vm](https://github.com/yuxiaole-bili/dsh-apk-vm).
@@ -123,14 +123,22 @@ and Agent-facing UI automation for development workflows.
 The package declares its DSH compatibility in `package.json` so the plugin manager and market can
 check it before install and activation:
 
-- `engines.dsh`: `>=0.2.1-rc.3 || >=0.2.2-rc.1` — tested against DSH Desktop `0.2.1-rc.3`
-  (static bundle/plugin APIs) and DSH Desktop `0.2.2-rc.3` (current reference host: release
-  `0.2.2-rc.3`, Node `24.21.0`, host protocol v4). Older DSH releases are rejected by the plugin
-  manager as `incompatible-version`; a version exemption can still be granted manually.
-- `dsh.compatibility.dshReleases`: `0.2.1-rc.3+`, `0.2.2-rc.1+` → `compatible` (market metadata).
+- `engines.dsh`: `>=0.2.1-rc.3 || >=0.2.2-rc.1 || >=0.3.0-rc.4` — tested against DSH Desktop
+  `0.2.1-rc.3` (static bundle/plugin APIs), `0.2.2-rc.3`, and `0.3.0-rc.4` (current reference
+  host: release `0.3.0-rc.4`, build 2026-12-17, Node `24.19.0`). Older DSH releases are rejected
+  by the plugin manager as `incompatible-version`; a version exemption can still be granted
+  manually.
+- `dsh.compatibility.dshReleases`: `0.2.1-rc.3+`, `0.2.2-rc.1+`, `0.3.0-rc.4+` → `compatible`
+  (market metadata).
+- **DSH 0.3.0 route authentication.** DSH 0.3.0 makes WebServer routes require an authenticated
+  peer by default, which returned `401` for local scripts calling `/apk-vm/*`. The plugin's HTTP
+  routes and WebSocket upgrades now explicitly declare `auth: 'anonymous'`; its own loopback-only
+  and Host/Origin guard is unchanged (see [Security](#security)).
 - DSH releases newer than the tested range are expected to work through the stable static
-  bundle/plugin APIs, but are not claimed as verified here. See the
-  [DSH plugin API documentation](https://dsh-plugin.org/) for the bundle/plugin contract.
+  bundle/plugin APIs, but are not claimed as verified here. The plugin is re-checked against new
+  DSH releases on a periodic schedule; see
+  [Staying compatible with new DSH releases](#staying-compatible-with-new-dsh-releases). The
+  [DSH plugin API documentation](https://dsh-plugin.org/) covers the bundle/plugin contract.
 
 **Compatibility**
 
@@ -1595,6 +1603,37 @@ one-hour cache) and `GET /apk-vm/settings` / `POST /apk-vm/settings`
 (current values and validation; unknown keys or out-of-range values are
 rejected). `POST` returns `{ saved, applied, pendingRestart,
 restartRequired, settings }`.
+
+## Feedback and bug reports
+
+Found a bug or have an idea? Open an issue at
+<https://github.com/yuxiaole-bili/dsh-apk-vm/issues/new/choose> — the panel header has a
+**Feedback** (反馈) button that opens this page. Bug reports are easiest to triage with:
+
+- the `dsh-apk-vm` version (`GET /apk-vm/version`, or the badge next to the panel title) and the
+  DSH version (DSH menu → About);
+- the output of `GET /apk-vm/setup` (the Environment card: SDK / AVD / acceleration status) and
+  `GET /apk-vm/state` with personal paths redacted;
+- the relevant lines from the panel's Activity card or the `apk_vm` tool error.
+
+Templates: [bug report](.github/ISSUE_TEMPLATE/bug_report.yml) and
+[feature request](.github/ISSUE_TEMPLATE/feature_request.yml). Security issues go through
+[SECURITY.md](SECURITY.md) instead of the public issue tracker.
+
+## Staying compatible with new DSH releases
+
+DSH's plugin API moves quickly. This release was verified against DSH Desktop `0.3.0-rc.4`; the
+supported range lives in `package.json` (`engines.dsh` and `dsh.compatibility.dshReleases`). The
+plugin is re-checked against new DSH releases on a **weekly** schedule: update DSH, read the
+upgrade guides shipped with the app (`<DSH install>/docs/upgrade-guides/`), check the APIs this
+plugin uses (static bundle export, the `plugins.bundle.config` slot, the `main` /
+`sidebar.panellist` slots, and the host `webServer` / `tools` services), run
+`npm run check && npm test`, fix breakage, and publish a patch release.
+
+You can run the same periodic check in DSH: create a scheduled task (for example weekly,
+Monday 10:00) whose prompt asks an agent to compare the installed DSH version with this
+plugin's `engines.dsh`, review the DSH upgrade guides, and run the test suite before reporting
+or fixing an issue.
 
 ## Security
 

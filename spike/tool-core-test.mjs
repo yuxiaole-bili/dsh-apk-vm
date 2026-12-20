@@ -30,6 +30,8 @@ const { apply } = await load('index.js');
 // ---------------------------------------------------------------------------
 
 const routes = new Map();
+const routeAuth = new Map();
+const upgradeAuth = new Map();
 const disposers = [];
 let tool = null;
 
@@ -41,9 +43,13 @@ const webServer = {
   getOrigin: () => 'http://127.0.0.1:0',
   register: (entry) => {
     routes.set(entry.path, entry.handler);
+    routeAuth.set(entry.path, entry.auth);
     return () => routes.delete(entry.path);
   },
-  registerUpgrade: () => () => {},
+  registerUpgrade: (entry) => {
+    upgradeAuth.set(entry.path, entry.auth);
+    return () => upgradeAuth.delete(entry.path);
+  },
 };
 
 const hostCtx = {
@@ -169,6 +175,19 @@ assert.ok(tool && typeof tool.execute === 'function', 'apk_vm tool is registered
 assert.ok(typeof tool.executeInner === 'function', 'apk_vm tool exposes executeInner');
 assert.ok(routes.has('/apk-vm/storage'), 'storage route is registered');
 assert.ok(routes.has('/apk-vm/guide'), 'agent guide route is registered');
+
+// DSH 0.3.0 defaults route auth to `required` (401 for unauthenticated
+// loopback calls). Every plugin route — HTTP and WebSocket — must explicitly
+// declare anonymous auth so scripts, CI and same-origin panel fetches still work.
+assert.ok(routeAuth.size >= 10, `HTTP route auth declared for ${routeAuth.size} routes`);
+for (const [pathname, auth] of routeAuth) {
+  assert.equal(auth, 'anonymous', `HTTP route ${pathname} declares anonymous auth`);
+}
+assert.ok(upgradeAuth.size >= 2, `upgrade route auth declared for ${upgradeAuth.size} routes`);
+for (const [pathname, auth] of upgradeAuth) {
+  assert.equal(auth, 'anonymous', `upgrade route ${pathname} declares anonymous auth`);
+}
+console.log(`PASS route auth: ${routeAuth.size} HTTP + ${upgradeAuth.size} upgrade routes declare anonymous`);
 
 // ---------------------------------------------------------------------------
 // Agent playbook: `guide` action + GET /apk-vm/guide serve docs/AGENTS.md

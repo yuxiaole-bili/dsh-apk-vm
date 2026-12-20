@@ -2563,6 +2563,10 @@ export function apply(ctx, config = {}) {
       }
     }
 
+    // DSH 0.3.0 makes route auth default to `required` (401 for unauthenticated
+    // loopback calls). This plugin's API has always been loopback/Host-Origin
+    // guarded; declare anonymous so scripts, CI and same-origin panel fetches
+    // keep working. DSH Connection source checks still apply to anonymous routes.
     const register = (pathname, handler) => {
       const describeActivity = USER_ACTIVITY_PATHS.has(pathname)
         ? (req) => userActivitySpec(pathname, req, req._apkvmJsonBody || {}, requestQuery(req), 'default')
@@ -2571,6 +2575,7 @@ export function apply(ctx, config = {}) {
         webServer.register({
           kind: 'exact',
           path: pathname,
+          auth: 'anonymous',
           handler: wrapHandler(async (req, res) => {
             if (req.method === 'POST' && OWNER_GUARDED_POST_PATHS.has(pathname) && !assertHttpOwner(req, res, 'default')) {
               return;
@@ -3851,6 +3856,7 @@ export function apply(ctx, config = {}) {
           webServer.register({
             kind: 'exact',
             path: pathname,
+            auth: 'anonymous',
             handler: wrapHandler(
               (req, res) => handleExtraRequest(req, res, id, suffix),
               (req) =>
@@ -3868,6 +3874,7 @@ export function apply(ctx, config = {}) {
       disposers.push(
         webServer.registerUpgrade({
           path: `/apk-vm/instances/${id}/ws`,
+          auth: 'anonymous',
           handler: (req, socket, head) => {
             if (!isSameOrigin(req)) {
               try {
@@ -3975,6 +3982,7 @@ export function apply(ctx, config = {}) {
       webServer.register({
         kind: 'prefix',
         path: activityPrefix,
+        auth: 'anonymous',
         handler: wrapHandler(async (req, res) => {
           const pathname = new URL(String(req.url || '/'), 'http://localhost').pathname;
           const rest = pathname.slice(activityPrefix.length).replace(/^\/+/, '');
@@ -5167,6 +5175,7 @@ export function apply(ctx, config = {}) {
     disposers.push(
       webServer.registerUpgrade({
         path: '/apk-vm/ws',
+        auth: 'anonymous',
         handler: (req, socket, head) => {
           if (!isSameOrigin(req)) {
             try {
@@ -5186,6 +5195,7 @@ export function apply(ctx, config = {}) {
     disposers.push(
       webServer.registerUpgrade({
         path: '/apk-vm/instances/ws',
+        auth: 'anonymous',
         handler: (req, socket, head) => {
           if (!isSameOrigin(req)) {
             try {
@@ -7045,4 +7055,3 @@ export function apply(ctx, config = {}) {
     }, 'dsh-apk-vm: apk_vm tool');
   });
 }
-

@@ -1,5 +1,16 @@
 # 更新日志（中文）
 
+## 0.16.1 — 2026-12-20
+
+### 新增
+
+- **反馈入口**：面板标题栏新增 **反馈** 按钮、页脚新增反馈链接，打开 GitHub issue chooser；README / README.zh-CN 新增「反馈与问题报告」章节并列出建议附带的信息（插件与 DSH 版本、`/apk-vm/setup`、打码后的 `/apk-vm/state`、活动记录相关行）。
+- **定期适配新版 DSH**：README 记录每周核对流程（阅读升级指南、核对所用槽位与服务、`npm run check && npm test`）。
+
+### 兼容性
+
+- **适配 DSH 0.3.0-rc.4**：所有 `/apk-vm/*` HTTP 路由与 WebSocket 升级路由显式声明 `auth: 'anonymous'`（DSH 0.3.0 起 WebServer 路由默认要求已登录 peer，本地脚本 / CI / 同源面板会收到 401）；插件自身的 loopback 与 Host/Origin 校验保持不变。`engines.dsh` 增加 `>=0.3.0-rc.4`，`dsh.compatibility.dshReleases` 增加 `0.3.0-rc.4+`。
+
 ## 0.16.0 — 2026-12-06
 - **quickBoot 热开关与 AVD 可逆压缩**：`quickBoot` 在插件设置页切换后立即生效（无需重载）；`POST /apk-vm/storage` 新增 `compress-avd`/`decompress-avd`，使用 Windows NTFS 的 `compact.exe` 就地压缩 AVD 目录（透明、可逆、不影响 guest）。本次新增 `compact-userdata`：用 `qemu-img` 重写可写的 `userdata-qemu.img.qcow2` 覆盖层（通常缩小 10–20%；需先停止 VM，旧覆盖层保留为 `.bak-<时间戳>` 备份）。
 - **共享 userdata 基座（仅 Windows）**：`build-shared-base` 从停止 AVD 的 data 镜像生成 `<avdRoot>\_shared\base.qcow2`；开启 `sharedUserdataBase: true` 后新建 AVD 使用小的写时复制 `userdata-qemu.img.qcow2` 覆盖层，多台实例共享同一数据基座。需要 emulator 目录的 `qemu-img`；应用更新后需重新生成基座。

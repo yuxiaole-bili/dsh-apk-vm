@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.16.1 — 2026-12-20
+
+### Added
+
+- **Feedback entry point.** The panel header has a **Feedback** button and the footnote a
+  Feedback link; both open `https://github.com/yuxiaole-bili/dsh-apk-vm/issues/new/choose`.
+  README / README.zh-CN gained a "Feedback and bug reports" section listing what to attach
+  (plugin + DSH version, `/apk-vm/setup`, `/apk-vm/state` with personal paths redacted, the
+  activity-log lines).
+- **Periodic DSH compatibility review.** README documents the weekly re-check against new DSH
+  releases: upgrade guides, the slots/services the plugin uses, `npm run check && npm test`.
+
+### Compatibility
+
+- **DSH 0.3.0-rc.4.** All `/apk-vm/*` HTTP routes and the WebSocket upgrade routes now declare
+  `auth: 'anonymous'` explicitly: DSH 0.3.0 makes WebServer routes require an authenticated peer
+  by default, which returned 401 for local scripts, CI and loopback API calls. The plugin's own
+  loopback-only + Host/Origin guard is unchanged. `engines.dsh` adds `>=0.3.0-rc.4` and
+  `dsh.compatibility.dshReleases` adds `"0.3.0-rc.4+": "compatible"`.
+
 ## 0.16.0 — 2026-12-06
 - **Hot quick-boot switch and reversible AVD compression.** `quickBoot` now applies instantly from the plugin settings page (no reload); `POST /apk-vm/storage` gains `compress-avd`/`decompress-avd`, using the Windows NTFS `compact.exe` to shrink an AVD folder in place (transparent, reversible, no guest changes; measured 10.68 GB -> 4.45 GB, 2.4x, on the 720x1280 Android 14 image). New in this pass: `compact-userdata` rewrites the writable `userdata-qemu.img.qcow2` overlay with `qemu-img` (typically 10–20% smaller; the VM must be stopped and the previous overlay is kept as a `.bak-<stamp>` copy).
 - **Shared userdata base (Windows).** `build-shared-base` turns a stopped data image into `<avdRoot>\_shared\base.qcow2`; with `sharedUserdataBase: true` new AVDs get a small copy-on-write `userdata-qemu.img.qcow2` overlay backed by it, so many instances share one data base. Requires `qemu-img` from the emulator directory; rebuild the base to ship app updates to every instance.

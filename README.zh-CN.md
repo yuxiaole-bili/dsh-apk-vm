@@ -200,7 +200,7 @@ curl -X POST http://127.0.0.1:53982/apk-vm/vm \
 
 - **更新检查**：APK 虚拟机页面顶部会检查 npm 最新版本；有新版本时显示「新版本 vX 已发布」，并提供 **前往更新** / **插件设置** 按钮（跳转 DSH 插件页）。
 - 接口：`GET /apk-vm/version`（1 小时缓存，npmjs 优先、npmmirror 回退）。
-- **插件设置页**：DSH 插件页 → APK 虚拟机 → 设置区，可编辑 13 项运行设置（见「配置」），保存通过 DSH 配置编辑器写回 `cordis.patch.yml` 并重启插件生效。
+- **插件设置页**：DSH 插件页 → APK 虚拟机 → 设置区，可编辑运行设置（见「配置」）；保存写入 `<dataDir>/.apk-vm/plugin-settings.json`，其中热设置（autoStart、frameFps、memoryGuard 等）即时生效，其余在插件重载后生效。
 - 接口：`GET /apk-vm/settings`（当前值与可编辑性）、`POST /apk-vm/settings`（校验后写回）。
 
 ---
@@ -323,7 +323,8 @@ curl -X POST http://127.0.0.1:59480/apk-vm/storage -H "content-type: application
 
 ## 十四、兼容性与限制
 
-- DSH 版本：`>= 0.2.1-rc.3 || >= 0.2.2-rc.1`（已在本机 0.2.2-rc.3 验证）。
+- DSH 版本：`>= 0.2.1-rc.3 || >= 0.2.2-rc.1 || >= 0.3.0-rc.4`（已在本机 DSH Desktop 0.3.0-rc.4 验证；旧版 0.2.1-rc.3 / 0.2.2-rc.3 亦曾验证）。
+- **DSH 0.3.0 路由鉴权**：0.3.0 起 WebServer 路由默认要求已登录 peer，本插件的 `/apk-vm/*` HTTP 路由与 WebSocket 升级显式声明 `auth: 'anonymous'`，本地脚本、CI 与同源面板可继续调用；插件自身的 loopback 与 Host/Origin 校验保持不变。
 - Windows 需要 AEHD/WHPX；Linux 需要 KVM；macOS 未做真机验证。
 - 每台本地 VM 约 2–3 GB 内存；默认最多 3 台（内存不足时自动降级）。
 - 显示链路依赖 scrcpy（H.264/PNG），必须在宿主能运行 emulator 的情况下使用。
@@ -336,3 +337,21 @@ curl -X POST http://127.0.0.1:59480/apk-vm/storage -H "content-type: application
 ## 十五、许可证
 
 Apache-2.0。见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
+
+---
+
+## 十六、反馈与问题报告
+
+遇到 bug 或有建议？请到 <https://github.com/yuxiaole-bili/dsh-apk-vm/issues/new/choose> 提交 issue —— 面板标题栏的 **反馈** 按钮和页脚链接都会打开这个页面。为便于排查，请附上：
+
+- `dsh-apk-vm` 版本（`GET /apk-vm/version`，或面板标题旁的版本徽标）与 DSH 版本；
+- `GET /apk-vm/setup`（环境卡片：SDK / AVD / 硬件加速状态）与 `GET /apk-vm/state`（路径等个人信息请打码）；
+- 面板「活动记录」或 `apk_vm` 工具报错的相关行。
+
+模板：[bug 报告](.github/ISSUE_TEMPLATE/bug_report.yml)、[功能请求](.github/ISSUE_TEMPLATE/feature_request.yml)；安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
+
+## 十七、持续适配新版 DSH（定期巡检）
+
+DSH 插件 API 迭代较快。本版本已针对 DSH Desktop `0.3.0-rc.4` 验证；兼容范围写在 `package.json` 的 `engines.dsh` 与 `dsh.compatibility.dshReleases` 中。插件按**每周**节奏重新核对新版 DSH：更新 DSH → 阅读应用自带的升级指南（`<DSH 安装目录>/docs/upgrade-guides/`）→ 核对本插件用到的静态 bundle、`plugins.bundle.config` 槽位、`main` / `sidebar.panellist` 槽位与 host `webServer` / `tools` 服务 → 运行 `npm run check && npm test` → 修复并发布补丁版本。
+
+你也可以在 DSH 里配置同样的定期任务：新建每周（例如周一 10:00）的计划任务，提示 agent 对比已安装 DSH 版本与本插件 `engines.dsh`、阅读 DSH 升级指南并运行测试，再决定修复或上报。

@@ -99,7 +99,8 @@ window.__ModuleLoader__.load({
     var SWIPE_THRESHOLD_PX = 24;
     var FRAME_INTERVAL_MS = 500;
     var STATE_INTERVAL_MS = 2000;
-    var CLIENT_VERSION = '0.16.0';
+    var CLIENT_VERSION = '0.16.1';
+    var FEEDBACK_URL = 'https://github.com/yuxiaole-bili/dsh-apk-vm/issues/new/choose';
 
     /* ------------------------------------------------------------------ *
      * Optional dsh-better-sidebar integration.
@@ -170,6 +171,8 @@ window.__ModuleLoader__.load({
 
     var EN = {
       'nav.label': 'APK VM',
+      'feedback.label': 'Feedback',
+      'feedback.hint': 'Report a bug or request a feature on GitHub',
       'update.label': 'New version {version} is available',
       'update.hint': 'Click to open the plugin page and update.',
       'update.open': 'Update now',
@@ -625,6 +628,8 @@ window.__ModuleLoader__.load({
 
     var ZH = {
       'nav.label': 'APK 虚拟机',
+      'feedback.label': '反馈',
+      'feedback.hint': '在 GitHub 上反馈问题或提出建议',
       'update.label': '新版本 {version} 已发布',
       'update.hint': '点击前往插件页更新。',
       'update.open': '前往更新',
@@ -8436,7 +8441,21 @@ window.__ModuleLoader__.load({
             icon: h(IconRefresh, { size: 13 }),
             ariaLabel: T('a11y.refresh'),
             onClick: refreshAll,
-          })
+          }),
+          h(
+            'a',
+            {
+              key: 'feedback',
+              className: 'apkvm-btn apkvm-btn-sm',
+              href: FEEDBACK_URL,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              title: T('feedback.hint'),
+              'aria-label': T('feedback.hint'),
+              style: { textDecoration: 'none' },
+            },
+            T('feedback.label')
+          )
         );
 
         var toastBanner = toast
@@ -8764,7 +8783,23 @@ window.__ModuleLoader__.load({
               emulatorCard,
               appsCard,
               diagCard,
-              h('div', { className: 'apkvm-footnote', title: T('hint.boot') }, T('hint.short')),
+              h(
+                'div',
+                { className: 'apkvm-footnote', title: T('hint.boot') },
+                T('hint.short'),
+                ' · ',
+                h(
+                  'a',
+                  {
+                    href: FEEDBACK_URL,
+                    target: '_blank',
+                    rel: 'noopener noreferrer',
+                    title: T('feedback.hint'),
+                    style: { color: 'inherit', textDecoration: 'underline' },
+                  },
+                  T('feedback.label')
+                )
+              ),
               h('span', { className: 'apkvm-sr-only' }, T('hint.boot'))
             ),
             stageEl,
