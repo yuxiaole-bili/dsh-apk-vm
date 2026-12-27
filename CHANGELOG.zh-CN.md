@@ -1,5 +1,11 @@
 # 更新日志（中文）
 
+## 0.16.2 — 2026-12-27
+
+### 兼容性
+
+- **适配 DSH 0.4.0-rc.1**：依据已安装的 DSH Desktop `0.4.0-rc.1` 运行时与本插件相关接口的升级指南完成复核，**无需改动运行时代码**。`dsh.client` 静态 bundle（`immediately`、`dsh-client-ui-slots` / `dsh-client-locale` 注入及 `window.__ModuleLoader__.load`）、`main` / `sidebar.panellist` / `plugins.bundle.config` 槽位、`ctx.inject(['tools'])` 注册（已声明规范 `output`）、`webServer.register` / `registerUpgrade` / `getOrigin` 与 `auth: 'anonymous'`、`locale.register` / `bind`、`workingDirectory.defaultDirectory` 以及 `session/disposed` 监听均仍兼容。`engines.dsh` 增加 `>=0.4.0-rc.1`，`dsh.compatibility.dshReleases` 增加 `"0.4.0-rc.1+": "compatible"`，并新增清单回归测试保证两处声明同步。
+
 ## 0.16.1 — 2026-12-20
 
 ### 新增

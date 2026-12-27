@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.16.2 — 2026-12-27
+
+### Compatibility
+
+- **DSH 0.4.0-rc.1.** Re-checked the plugin against the installed DSH Desktop `0.4.0-rc.1`
+  runtime and the shipped upgrade guides relevant to its surfaces. No runtime code changes
+  were required: the `dsh.client` static bundle (`immediately`, `dsh-client-ui-slots` /
+  `dsh-client-locale` injection and `window.__ModuleLoader__.load`), the `main` /
+  `sidebar.panellist` / `plugins.bundle.config` slots, `ctx.inject(['tools'])` registration
+  (already declaring canonical `output`), `webServer.register` / `registerUpgrade` /
+  `getOrigin` with `auth: 'anonymous'`, `locale.register` / `bind`,
+  `workingDirectory.defaultDirectory`, and the `session/disposed` listener remain compatible.
+  `engines.dsh` adds `>=0.4.0-rc.1`, `dsh.compatibility.dshReleases` adds
+  `"0.4.0-rc.1+": "compatible"`, and a manifest regression test keeps those declarations linked.
+
 ## 0.16.1 — 2026-12-20
 
 ### Added

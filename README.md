@@ -47,7 +47,7 @@ same-origin, loopback-only debug HTTP API and an `apk_vm` Agent tool.
 > 当前 **Windows x64 与 Linux x86_64（headless）为端到端已验证平台**；macOS 仅做探测/CI
 > 覆盖，详见 `docs/LINUX-E2E.md`。
 
-**Status:** `0.16.1` · Apache-2.0 · no npm runtime dependencies · no build step.
+**Status:** `0.16.2` · Apache-2.0 · no npm runtime dependencies · no build step.
 
 This is an open-source DSH plugin published on npm as **`dsh-apk-vm`**. Repository:
 [github.com/yuxiaole-bili/dsh-apk-vm](https://github.com/yuxiaole-bili/dsh-apk-vm).
@@ -123,13 +123,17 @@ and Agent-facing UI automation for development workflows.
 The package declares its DSH compatibility in `package.json` so the plugin manager and market can
 check it before install and activation:
 
-- `engines.dsh`: `>=0.2.1-rc.3 || >=0.2.2-rc.1 || >=0.3.0-rc.4` — tested against DSH Desktop
-  `0.2.1-rc.3` (static bundle/plugin APIs), `0.2.2-rc.3`, and `0.3.0-rc.4` (current reference
-  host: release `0.3.0-rc.4`, build 2026-12-17, Node `24.19.0`). Older DSH releases are rejected
+- `engines.dsh`: `>=0.2.1-rc.3 || >=0.2.2-rc.1 || >=0.3.0-rc.4 || >=0.4.0-rc.1` — tested against DSH Desktop
+  `0.2.1-rc.3` (static bundle/plugin APIs), `0.2.2-rc.3`, `0.3.0-rc.4`, and `0.4.0-rc.1` (current reference
+  host: release `0.4.0-rc.1`, Node `24.19.0`). Older DSH releases are rejected
   by the plugin manager as `incompatible-version`; a version exemption can still be granted
   manually.
-- `dsh.compatibility.dshReleases`: `0.2.1-rc.3+`, `0.2.2-rc.1+`, `0.3.0-rc.4+` → `compatible`
+- `dsh.compatibility.dshReleases`: `0.2.1-rc.3+`, `0.2.2-rc.1+`, `0.3.0-rc.4+`, `0.4.0-rc.1+` → `compatible`
   (market metadata).
+- **DSH 0.4.0-rc.1.** The 0.4 upgrade guides affect other plugin surfaces; the static client
+  bundle, slots, and `tools` / `webServer` / `sessions` / `workingDirectory` APIs this plugin
+  uses remain compatible. This adaptation updates the compatibility metadata and adds a
+  manifest regression test; the runtime behavior is unchanged.
 - **DSH 0.3.0 route authentication.** DSH 0.3.0 makes WebServer routes require an authenticated
   peer by default, which returned `401` for local scripts calling `/apk-vm/*`. The plugin's HTTP
   routes and WebSocket upgrades now explicitly declare `auth: 'anonymous'`; its own loopback-only
@@ -1622,7 +1626,7 @@ Templates: [bug report](.github/ISSUE_TEMPLATE/bug_report.yml) and
 
 ## Staying compatible with new DSH releases
 
-DSH's plugin API moves quickly. This release was verified against DSH Desktop `0.3.0-rc.4`; the
+DSH's plugin API moves quickly. This release was verified against DSH Desktop `0.4.0-rc.1`; the
 supported range lives in `package.json` (`engines.dsh` and `dsh.compatibility.dshReleases`). The
 plugin is re-checked against new DSH releases on a **weekly** schedule: update DSH, read the
 upgrade guides shipped with the app (`<DSH install>/docs/upgrade-guides/`), check the APIs this

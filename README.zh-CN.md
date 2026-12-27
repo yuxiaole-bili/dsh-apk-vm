@@ -323,7 +323,8 @@ curl -X POST http://127.0.0.1:59480/apk-vm/storage -H "content-type: application
 
 ## 十四、兼容性与限制
 
-- DSH 版本：`>= 0.2.1-rc.3 || >= 0.2.2-rc.1 || >= 0.3.0-rc.4`（已在本机 DSH Desktop 0.3.0-rc.4 验证；旧版 0.2.1-rc.3 / 0.2.2-rc.3 亦曾验证）。
+- DSH 版本：`>= 0.2.1-rc.3 || >= 0.2.2-rc.1 || >= 0.3.0-rc.4 || >= 0.4.0-rc.1`（已在本机 DSH Desktop 0.4.0-rc.1 验证；旧版 0.2.1-rc.3 / 0.2.2-rc.3 / 0.3.0-rc.4 亦曾验证）。
+- **DSH 0.4.0-rc.1**：0.4 的升级指南影响的是其他插件接口；本插件使用的静态客户端 bundle、槽位以及 `tools` / `webServer` / `sessions` / `workingDirectory` 接口仍兼容。本次适配仅更新兼容元数据并补充清单回归测试，运行行为不变。
 - **DSH 0.3.0 路由鉴权**：0.3.0 起 WebServer 路由默认要求已登录 peer，本插件的 `/apk-vm/*` HTTP 路由与 WebSocket 升级显式声明 `auth: 'anonymous'`，本地脚本、CI 与同源面板可继续调用；插件自身的 loopback 与 Host/Origin 校验保持不变。
 - Windows 需要 AEHD/WHPX；Linux 需要 KVM；macOS 未做真机验证。
 - 每台本地 VM 约 2–3 GB 内存；默认最多 3 台（内存不足时自动降级）。
@@ -352,6 +353,6 @@ Apache-2.0。见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
 
 ## 十七、持续适配新版 DSH（定期巡检）
 
-DSH 插件 API 迭代较快。本版本已针对 DSH Desktop `0.3.0-rc.4` 验证；兼容范围写在 `package.json` 的 `engines.dsh` 与 `dsh.compatibility.dshReleases` 中。插件按**每周**节奏重新核对新版 DSH：更新 DSH → 阅读应用自带的升级指南（`<DSH 安装目录>/docs/upgrade-guides/`）→ 核对本插件用到的静态 bundle、`plugins.bundle.config` 槽位、`main` / `sidebar.panellist` 槽位与 host `webServer` / `tools` 服务 → 运行 `npm run check && npm test` → 修复并发布补丁版本。
+DSH 插件 API 迭代较快。本版本已针对 DSH Desktop `0.4.0-rc.1` 验证；兼容范围写在 `package.json` 的 `engines.dsh` 与 `dsh.compatibility.dshReleases` 中。插件按**每周**节奏重新核对新版 DSH：更新 DSH → 阅读应用自带的升级指南（`<DSH 安装目录>/docs/upgrade-guides/`）→ 核对本插件用到的静态 bundle、`plugins.bundle.config` 槽位、`main` / `sidebar.panellist` 槽位与 host `webServer` / `tools` 服务 → 运行 `npm run check && npm test` → 修复并发布补丁版本。
 
 你也可以在 DSH 里配置同样的定期任务：新建每周（例如周一 10:00）的计划任务，提示 agent 对比已安装 DSH 版本与本插件 `engines.dsh`、阅读 DSH 升级指南并运行测试，再决定修复或上报。

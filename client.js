@@ -99,7 +99,7 @@ window.__ModuleLoader__.load({
     var SWIPE_THRESHOLD_PX = 24;
     var FRAME_INTERVAL_MS = 500;
     var STATE_INTERVAL_MS = 2000;
-    var CLIENT_VERSION = '0.16.1';
+    var CLIENT_VERSION = '0.16.2';
     var FEEDBACK_URL = 'https://github.com/yuxiaole-bili/dsh-apk-vm/issues/new/choose';
 
     /* ------------------------------------------------------------------ *
