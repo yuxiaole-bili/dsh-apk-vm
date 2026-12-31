@@ -31,7 +31,7 @@ for (const [release, status] of Object.entries(releases)) {
   );
 }
 
-assert.equal(pkg.version, '0.17.0', 'adaptation has a release version');
+assert.equal(pkg.version, '0.17.1', 'adaptation has a release version');
 assert.equal(pkg.dsh?.bundle?.patch, './cordis.patch.yml', 'bundle patch declaration remains');
 assert.equal(pkg.dsh?.client?.platform, 'web', 'client platform remains web');
 assert.equal(pkg.dsh?.client?.immediately, true, 'client remains an immediately-loaded row');

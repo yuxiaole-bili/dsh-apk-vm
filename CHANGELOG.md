@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.17.1 — 2027-01-01
+
+### Fixed
+
+- **`vm_operator` failed on a real DSH host** with
+  `session event "subagent/descriptor" carries non-JSON-serializable data`. The dispatch to
+  `ctx.subagents.startActivation` omitted the required durable `label` (the built-in
+  `subagent` tool passes its `description` there) and a signal; the descriptor event therefore
+  contained `label: undefined`. It now passes the short task label
+  (`shortOperatorLabel(task, "<tool> task")`, max 80 chars) and always an `AbortSignal`
+  (falling back to a fresh one when the tool call has none). The synthetic test runtime did not
+  enforce the descriptor contract; `spike/vm-operator-test.mjs` now asserts both fields.
+
 ## 0.17.0 — 2027-01-01
 
 ### Added

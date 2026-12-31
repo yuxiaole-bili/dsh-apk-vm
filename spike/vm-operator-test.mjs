@@ -407,6 +407,10 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
   assert.ok(spec.prompt[0].text.includes('打开设置，确认「显示」里的刷新率是 60Hz。'), 'task text is forwarded verbatim');
   assert.equal(spec.agentOptions, undefined, 'no agentOptions when provider/model are omitted');
   assert.equal(spec.name, undefined, 'no name is forwarded unless given');
+  assert.equal(typeof spec.label, 'string', 'the durable subagent/descriptor label is a string');
+  assert.ok(spec.label.length > 0 && spec.label.length <= 80, 'label is a short non-empty string');
+  assert.ok(spec.label.includes('打开设置'), 'label is derived from the task');
+  assert.ok(spec.signal && typeof spec.signal.aborted === 'boolean', 'the activation always passes an AbortSignal');
 
   // Second dispatch while the first is still running: per-owner slot is busy.
   const busy = await operatorTool.execute({ task: '第二个任务' }, mainExec);

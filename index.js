@@ -7207,11 +7207,16 @@ export function apply(ctx, config = {}) {
       try {
         activation = await subagents.startActivation({
           provider: OPERATOR_PROVIDER,
+          // The durable `subagent/descriptor` event stores `label`; it must be
+          // a JSON string (the built-in tool passes `description` here).
+          label,
           agentPreset: operatorPreset,
           prompt: [{ type: 'text', text: promptText }],
           parent,
           delivery: 'parent',
-          ...(exec && exec.signal ? { signal: exec.signal } : {}),
+          // `signal` is a required part of SubagentActivationSpec; fall back
+          // to a fresh, never-aborted signal when the tool call has none.
+          signal: (exec && exec.signal) || new AbortController().signal,
           ...(args && typeof args.name === 'string' && args.name.trim() ? { name: args.name.trim() } : {}),
           ...(modelArgs.agentOptions ? { agentOptions: modelArgs.agentOptions } : {}),
         });

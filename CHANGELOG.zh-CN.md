@@ -1,5 +1,17 @@
 # 更新日志（中文）
 
+## 0.17.1 — 2027-01-01
+
+### 修复
+
+- **`vm_operator` 在真实 DSH 宿主上派发失败**：报
+  `session event "subagent/descriptor" carries non-JSON-serializable data`。原因是派发
+  `ctx.subagents.startActivation` 时漏传了必需的持久化 `label`（内置 `subagent` 工具传的是
+  `description`）且没有总是传入信号，导致 `subagent/descriptor` 事件里 `label` 为
+  `undefined`。现在会传入任务首行生成的短标签（`shortOperatorLabel(task, "<tool> task")`，
+  最长 80 字符）并始终带 `AbortSignal`（工具调用没有时为新建的 signal）。此前测试用的合成
+  运行时没有校验 descriptor 契约；`spike/vm-operator-test.mjs` 现在会断言这两个字段。
+
 ## 0.17.0 — 2027-01-01
 
 ### 新增
