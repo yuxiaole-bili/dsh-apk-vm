@@ -71,6 +71,7 @@ const routeAuth = new Map();
 const upgradeAuth = new Map();
 const disposers = [];
 let tool = null;
+const toolsByName = new Map();
 const pushDisposer = (dispose) => {
   if (typeof dispose === 'function') disposers.push(dispose);
 };
@@ -100,9 +101,11 @@ const hostCtx = {
         effect,
         tools: {
           register: (registered) => {
-            tool = registered;
+            toolsByName.set(registered.name, registered);
+            tool = toolsByName.get('apk_vm') || registered;
             return () => {
-              tool = null;
+              toolsByName.delete(registered.name);
+              tool = toolsByName.get('apk_vm') || null;
             };
           },
         },

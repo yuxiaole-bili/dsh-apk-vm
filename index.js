@@ -66,6 +66,20 @@ import { ActivityLog } from './lib/activity-log.js';
 import { InstalledAppRegistry, defaultInstalledAppsPath, reinstallMissingApps, summarizeReinstallResult } from './lib/installed-apps.js';
 import { normalizeCameraConfig, normalizeMicConfig, checkPosterFile, mediaLaunchOptions, cameraCapabilities, micCapabilities, micSourceName, remoteAudioPath, remoteMediaPaths, remotePosterPath } from './lib/media.js';
 import { collectLocalInventory, collectRemoteInventory, buildEmulatorInventory } from './lib/emulator-inventory.js';
+import {
+  OPERATOR_MAX_DEPTH,
+  OPERATOR_PROVIDER,
+  buildOperatorPrompt,
+  createOperatorSlots,
+  isOperatorSession,
+  isSubagentCaller,
+  normalizeOperatorConcurrency,
+  normalizeOperatorModelArgs,
+  normalizeOperatorPreset,
+  normalizeOperatorToolName,
+  resolveOperatorOwnerHeader,
+  shortOperatorLabel,
+} from './lib/vm-operator.js';
 
 const PLUGIN_PACKAGE_JSON = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 const PLUGIN_PACKAGE_VERSION = String(PLUGIN_PACKAGE_JSON.version || '0.0.0');
@@ -440,6 +454,9 @@ const PLUGIN_SETTING_SPECS = [
   { key: 'quickBoot', type: 'boolean', default: true, group: 'runtime' },
   { key: 'sharedUserdataBase', type: 'boolean', default: false, group: 'runtime' },
   { key: 'dataPartitionMb', type: 'number', default: 6144, min: 1024, max: 16384, group: 'runtime' },
+  { key: 'operatorEnabled', type: 'boolean', default: true, group: 'operator' },
+  { key: 'operatorInheritBinding', type: 'boolean', default: true, group: 'operator' },
+  { key: 'operatorMaxConcurrent', type: 'number', default: 1, min: 1, max: 8, group: 'operator' },
 ];
 
 // Settings that can be applied to the running plugin without reloading it.
@@ -458,6 +475,8 @@ const HOT_SETTING_KEYS = Object.freeze([
   'sharedStopAfterMs',
   'lockEnforcement',
   'lockControl',
+  'operatorInheritBinding',
+  'operatorMaxConcurrent',
 ]);
 
 function collectPluginSettings() {
@@ -603,6 +622,16 @@ export function apply(ctx, config = {}) {
     ? cfg.lockEnforcement
     : 'all';
   let lockControl = cfg.lockControl === 'user' ? 'user' : 'all';
+  // APK VM Operator: a specialist subagent preset that the vm_operator tool
+  // dispatches to. The operator inherits this session's VM binding (owner
+  // context) when operatorInheritBinding is on, and only one operator per
+  // owner runs at a time by default (operatorMaxConcurrent, hot).
+  let operatorInheritBinding = cfg.operatorInheritBinding !== false;
+  const operatorPreset = normalizeOperatorPreset(cfg.operatorPreset);
+  const operatorToolName = normalizeOperatorToolName(cfg.operatorToolName);
+  let operatorMaxConcurrent = normalizeOperatorConcurrency(cfg.operatorMaxConcurrent);
+  const operatorSlots = createOperatorSlots(operatorMaxConcurrent);
+  const operatorEnabled = cfg.operatorEnabled !== false;
   // ARM translation: the Google APIs image ships Google's libndk_translation
   // native bridge plus the arm64-v8a ABI, so arm64-only APKs install and run
   // without bundling any proprietary blob.
@@ -754,6 +783,15 @@ export function apply(ctx, config = {}) {
       } else if (key === 'lockControl') {
         lockControl = value === 'user' ? 'user' : 'all';
         cfg.lockControl = lockControl;
+        applied.push(key);
+      } else if (key === 'operatorInheritBinding') {
+        operatorInheritBinding = value !== false;
+        cfg.operatorInheritBinding = operatorInheritBinding;
+        applied.push(key);
+      } else if (key === 'operatorMaxConcurrent') {
+        operatorMaxConcurrent = normalizeOperatorConcurrency(value);
+        operatorSlots.setLimit(operatorMaxConcurrent);
+        cfg.operatorMaxConcurrent = operatorMaxConcurrent;
         applied.push(key);
       } else if (key === 'autoStart') {
         preferAutoStart = value !== false;
@@ -5522,22 +5560,48 @@ export function apply(ctx, config = {}) {
   function toolOwnerContext(args, exec) {
     const session = exec && exec.agent ? exec.agent.session : null;
     const header = session && session.header ? session.header : {};
-    const sessionId = normalizeSessionId(
+    const rawSessionId = normalizeSessionId(
       header.id || header.sessionId || (session && session.id) ||
       (exec && (exec.sessionId || exec.agentId || (exec.agent && exec.agent.id))) || '',
     );
     const workspace = header.cwd || (exec && exec.agent && exec.agent.cwd) || (exec && exec.cwd) || null;
-    if (!sessionId) {
+    if (!rawSessionId) {
       return { key: SHARED_OWNER_ID, sessionId: null, scope: 'shared', workspace, label: 'shared', role: 'user', source: 'tool' };
     }
+    // APK VM Operator: an operator child works on behalf of the session that
+    // dispatched it. Resolve its owner to the nearest non-subagent ancestor so
+    // the operator inherits the parent's VM binding, lock and activity owner
+    // instead of claiming a VM of its own.
+    let ownerSessionId = rawSessionId;
+    let ownerWorkspace = workspace;
+    let operatorChild = false;
+    if (operatorInheritBinding && isSubagentCaller(header) && isOperatorSession(header, operatorPreset)) {
+      operatorChild = true;
+      try {
+        const sessions = typeof ctx.get === 'function' ? ctx.get('sessions') : null;
+        const lookup = (id) => {
+          if (!sessions || typeof sessions.get !== 'function') return null;
+          const found = sessions.get(id);
+          return found && found.header ? found.header : found || null;
+        };
+        const resolved = resolveOperatorOwnerHeader(header, lookup, { maxDepth: OPERATOR_MAX_DEPTH });
+        if (resolved && resolved.header && resolved.header.id) {
+          ownerSessionId = normalizeSessionId(resolved.header.id);
+          ownerWorkspace = resolved.header.cwd || ownerWorkspace;
+        }
+      } catch {
+        /* fall back to the raw session identity */
+      }
+    }
     return {
-      key: sessionId,
-      sessionId,
+      key: ownerSessionId,
+      sessionId: ownerSessionId,
       scope: 'session',
-      workspace,
-      label: (args && (args.ownerLabel || args.owner_label)) || sessionId,
+      workspace: ownerWorkspace,
+      label: (args && (args.ownerLabel || args.owner_label)) || ownerSessionId,
       role: 'user',
       source: 'tool',
+      ...(operatorChild ? { operatorFor: rawSessionId } : {}),
     };
   }
 
@@ -7042,6 +7106,149 @@ export function apply(ctx, config = {}) {
 
   };
 
+  // ── APK VM Operator ────────────────────────────────────────────────────────
+  // A dedicated operator subagent (preset `apk-vm-operator`, defined in
+  // cordis.patch.yml) does the actual apk_vm work in its own context, so the
+  // calling conversation only receives a short report. The dispatch is
+  // non-blocking: the operator's final report arrives as the normal subagent
+  // completion notice.
+  const vmOperatorTool = {
+    name: operatorToolName,
+    description:
+      'Delegate Android VM work to the APK VM Operator subagent: a specialist that runs apk_vm in its own context ' +
+      '(install an APK, drive the UI, assert results, collect screenshots/logs). Write a self-contained task brief: goal, ' +
+      'acceptance checks, constraints (what NOT to touch), the VM instance id if any, and where to save evidence. The ' +
+      'operator has no history from this conversation and returns a short report (STATUS / DID / EVIDENCE / NOT_DONE / NEXT). ' +
+      'Returns immediately after dispatch; the operator result arrives as a subagent completion notice. For a single quick ' +
+      'status check, calling apk_vm directly is cheaper. Optional provider/model/reasoning_effort pick the operator LLM ' +
+      'route (omit to inherit this session).',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        task: {
+          type: 'string',
+          description: 'Self-contained task brief: goal, acceptance checks, constraints (what NOT to touch), the VM instance id if any, and where to save evidence. The operator has no history from this conversation.',
+        },
+        name: { type: 'string', description: 'Optional operator name (for follow-ups / recognition).' },
+        instance: { type: 'string', description: 'Optional VM instance id (default, extra, remote-…); passed to the operator as a hint.' },
+        provider: { type: 'string', description: 'Optional LLM provider for the operator (must be paired with model).' },
+        model: { type: 'string', description: 'Optional LLM model for the operator (must be paired with provider).' },
+        reasoning_effort: { type: 'string', description: 'Optional reasoning effort id for the operator (requires provider and model to be set).' },
+      },
+      required: ['task'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: true,
+        properties: {
+          ok: { type: 'boolean' },
+          summary: { type: 'string' },
+          result: { type: 'object' },
+        },
+        required: ['ok', 'summary'],
+      },
+      render: (_args, value) => [
+        {
+          type: 'text',
+          text:
+            (value && value.summary) ||
+            JSON.stringify((value && value.result) || value, null, 2).slice(0, 20000),
+        },
+      ],
+    },
+    timeoutMs: 180000,
+    async execute(args, exec) {
+      let outcome;
+      try {
+        outcome = losslessJson(await this.executeInner(args, exec));
+      } catch (error) {
+        const failure = losslessJson(error);
+        const message = (failure && failure.message) || String(failure);
+        outcome = losslessJson({
+          ok: false,
+          summary: `${operatorToolName} failed: ${message}`,
+          result: { action: 'operator', error: failure },
+        });
+      }
+      return outcome;
+    },
+
+    async executeInner(args, exec) {
+      const task = typeof (args && args.task) === 'string' ? args.task.trim() : '';
+      if (!task) throw new Error(`${operatorToolName} requires a non-empty task`);
+      const parent = exec && exec.agent ? exec.agent : null;
+      if (!parent) throw new Error(`${operatorToolName} requires a calling agent (no agent was attached to this tool call)`);
+      const header = (parent.session && parent.session.header) || {};
+      if (isSubagentCaller(header)) {
+        throw new Error(`${operatorToolName} cannot be called from inside a subagent; call apk_vm directly, or return the request to the main session`);
+      }
+      const subagents = typeof ctx.get === 'function' ? ctx.get('subagents') : null;
+      if (!subagents || typeof subagents.startActivation !== 'function') {
+        throw new Error('ESUBAGENT_UNAVAILABLE: this DSH has no subagent runtime; continue with apk_vm directly');
+      }
+      if (typeof subagents.getProvider === 'function' && !subagents.getProvider(OPERATOR_PROVIDER)) {
+        throw new Error(`ESUBAGENT_UNAVAILABLE: subagent provider "${OPERATOR_PROVIDER}" is not available; continue with apk_vm directly`);
+      }
+      const modelArgs = normalizeOperatorModelArgs(args || {});
+      if (!modelArgs.ok) throw new Error(modelArgs.message);
+      const instance = args && typeof args.instance === 'string' ? args.instance.trim() : '';
+      const promptText = buildOperatorPrompt(task, instance);
+      const owner = toolOwnerContext({}, exec);
+      const ownerKey = (owner && owner.key) || SHARED_OWNER_ID;
+      const slot = operatorSlots.reserve(ownerKey);
+      if (!slot.ok) {
+        const active = (slot.active || []).map((item) => item.name || item.childId || 'operator').join(', ');
+        throw new Error(`EOPERATOR_BUSY: ${operatorToolName} is already running for this session (${active || 'active operator'}); wait for it to finish, or raise operatorMaxConcurrent (current ${operatorMaxConcurrent})`);
+      }
+      const label = shortOperatorLabel(task, `${operatorToolName} task`);
+      let activation;
+      try {
+        activation = await subagents.startActivation({
+          provider: OPERATOR_PROVIDER,
+          agentPreset: operatorPreset,
+          prompt: [{ type: 'text', text: promptText }],
+          parent,
+          delivery: 'parent',
+          ...(exec && exec.signal ? { signal: exec.signal } : {}),
+          ...(args && typeof args.name === 'string' && args.name.trim() ? { name: args.name.trim() } : {}),
+          ...(modelArgs.agentOptions ? { agentOptions: modelArgs.agentOptions } : {}),
+        });
+      } catch (error) {
+        operatorSlots.release(ownerKey, slot.token);
+        const message = (error && error.message) || String(error);
+        throw new Error(`${operatorToolName} dispatch failed: ${message}`);
+      }
+      const name = activation && activation.name ? String(activation.name) : null;
+      const childId = activation && activation.childId ? String(activation.childId) : null;
+      operatorSlots.update(ownerKey, slot.token, { name, childId });
+      // The operator reports back through the normal subagent completion notice.
+      // Keep the concurrency slot until its run settles, and never reject here.
+      if (activation && activation.result && typeof activation.result.then === 'function') {
+        Promise.resolve(activation.result).then(
+          () => operatorSlots.release(ownerKey, slot.token),
+          () => operatorSlots.release(ownerKey, slot.token),
+        );
+      } else {
+        operatorSlots.release(ownerKey, slot.token);
+      }
+      return {
+        ok: true,
+        summary: `APK VM Operator dispatched (${name || 'operator'})`,
+        result: {
+          kind: 'activation',
+          name,
+          ...(childId ? { childId } : {}),
+          preset: operatorPreset,
+          provider: OPERATOR_PROVIDER,
+          label,
+          ...(modelArgs.agentOptions ? { agentOptions: modelArgs.agentOptions } : {}),
+        },
+      };
+    },
+  };
+
   ctx.inject(['tools'], (host) => {
     host.effect(() => {
       try {
@@ -7054,4 +7261,19 @@ export function apply(ctx, config = {}) {
       }
     }, 'dsh-apk-vm: apk_vm tool');
   });
+
+  if (operatorEnabled) {
+    ctx.inject(['tools'], (host) => {
+      host.effect(() => {
+        try {
+          return host.tools.register(vmOperatorTool);
+        } catch (error) {
+          if (typeof console !== 'undefined' && typeof console.error === 'function') {
+            console.error(`[apk-vm] ${operatorToolName} tool registration failed`, error);
+          }
+          throw error;
+        }
+      }, `dsh-apk-vm: ${operatorToolName} tool`);
+    });
+  }
 }

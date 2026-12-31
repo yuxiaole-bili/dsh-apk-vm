@@ -40,6 +40,29 @@ or `GET /apk-vm/guide`. The tool description also points here.
 - Every call is journaled in the Agent activity log (action, args preview, ok/error, duration,
   screenshots for mutating actions). It is safe to rely on it to reconstruct what happened.
 
+## Delegating to the VM operator subagent
+
+When the `vm_operator` tool is registered (DSH 0.4.0-rc.1+, `operatorEnabled: true`), a
+multi-step Android task can be delegated instead of driven from this conversation:
+
+```jsonc
+{ "task": "Install /abs/app.apk on the default VM, sign in as qa_team and confirm the home tab says 首页. Report the texts you verified.", "instance": "default" }
+```
+
+- The `task` must be self-contained: what to do, on which VM, what to verify, and what evidence
+  to return. The operator runs `apk_vm` in its own context and replies with
+  `STATUS / DID / EVIDENCE / NOT_DONE / NEXT`.
+- `vm_operator` returns immediately (`kind: "activation"`); the report arrives later as a
+  subagent completion notice. Do not poll it in a loop.
+- Optional arguments: `instance` (target VM hint), `model` / `provider` / `reasoning_effort`
+  (one-off model choice) and `name` (label for the operator).
+- The operator inherits **this conversation's VM binding**, so locks, leases and the activity
+  log attribute its `apk_vm` calls to this session (`operatorFor: <child session id>`). You can
+  keep calling `apk_vm` yourself when a single quick step is cheaper than a delegation.
+- An operator cannot call `vm_operator` recursively; a conversation has at most
+  `operatorMaxConcurrent` dispatches (default 1) in flight (`EOPERATOR_BUSY`).
+- On older DSH hosts the tool returns a clear error — use `apk_vm` directly.
+
 ## Standard loop
 
 ```jsonc

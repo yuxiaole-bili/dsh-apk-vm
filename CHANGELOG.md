@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.17.0 — 2027-01-01
+
+### Added
+
+- **VM operator subagent (`vm_operator` + `apk-vm-operator` preset).** Android work can be
+  delegated to a dedicated operator subagent: the main agent states the requirement, the operator
+  plans and runs the `apk_vm` steps in its own context, and returns a short report
+  (`STATUS / DID / EVIDENCE / NOT_DONE / NEXT`). The main context keeps only the task, the
+  dispatch record and the report.
+  - New `vm_operator` tool: `task` (required), optional `instance`, `model` / `provider` /
+    `reasoning_effort` (per-call route override, validated) and `name`. Non-blocking: it returns
+    `{ kind: "activation", name, childId, preset, provider, label }` immediately; the report
+    arrives as a normal subagent completion notice.
+  - `cordis.patch.yml` now inserts the `apk-vm-operator` agent preset (`preset-apk-vm-operator`,
+    order 20): specialized persona, restricted tool set (`tool-registry-native`
+    `allow: [apk_vm]`) and the standard compaction plugins. The persona lives once in
+    `lib/vm-operator.js`; `scripts/sync-operator-preset.mjs` regenerates the preset block
+    (`--check` detects drift).
+  - **Parent-binding inheritance:** an `apk-vm-operator` subagent resolves the VM owner through
+    its `parentSession` chain to the main conversation, so `apk_vm` inside the operator shares
+    the parent's binding, locks and activity attribution (activity records `operatorFor:
+    <child session id>`). Ordinary subagents do not inherit and still get `vm-bound`.
+    `operatorInheritBinding: false` gives operators their own binding instead.
+  - Settings: `operatorEnabled` (default `true`, restart), `operatorInheritBinding` (default
+    `true`, hot), `operatorMaxConcurrent` (1–8, default `1`, hot); advanced `operatorPreset` /
+    `operatorToolName`.
+  - Concurrency: a further dispatch while `operatorMaxConcurrent` are in flight fails with
+    `EOPERATOR_BUSY` (with the current count); operators cannot call `vm_operator` recursively.
+  - Requires DSH 0.4.0-rc.1+ (subagent runtime + agent presets). On older hosts the tool returns
+    a clear error; direct `apk_vm` calls keep working.
+- Design and open questions: `docs/DESIGN-vm-operator-subagent.md`.
+
+### Compatibility
+
+- Re-verified on DSH Desktop 0.4.0-rc.2 (the operator path uses `ctx.subagents`,
+  agent presets and `tool-registry-native`). `engines.dsh` adds `>=0.4.0-rc.2`;
+  `dsh.compatibility.dshReleases` adds `"0.4.0-rc.2+": "compatible"`.
+
 ## 0.16.2 — 2026-12-27
 
 ### Compatibility

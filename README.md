@@ -47,7 +47,7 @@ same-origin, loopback-only debug HTTP API and an `apk_vm` Agent tool.
 > 当前 **Windows x64 与 Linux x86_64（headless）为端到端已验证平台**；macOS 仅做探测/CI
 > 覆盖，详见 `docs/LINUX-E2E.md`。
 
-**Status:** `0.16.2` · Apache-2.0 · no npm runtime dependencies · no build step.
+**Status:** `0.17.0` · Apache-2.0 · no npm runtime dependencies · no build step.
 
 This is an open-source DSH plugin published on npm as **`dsh-apk-vm`**. Repository:
 [github.com/yuxiaole-bili/dsh-apk-vm](https://github.com/yuxiaole-bili/dsh-apk-vm).
@@ -123,17 +123,17 @@ and Agent-facing UI automation for development workflows.
 The package declares its DSH compatibility in `package.json` so the plugin manager and market can
 check it before install and activation:
 
-- `engines.dsh`: `>=0.2.1-rc.3 || >=0.2.2-rc.1 || >=0.3.0-rc.4 || >=0.4.0-rc.1` — tested against DSH Desktop
-  `0.2.1-rc.3` (static bundle/plugin APIs), `0.2.2-rc.3`, `0.3.0-rc.4`, and `0.4.0-rc.1` (current reference
-  host: release `0.4.0-rc.1`, Node `24.19.0`). Older DSH releases are rejected
+- `engines.dsh`: `>=0.2.1-rc.3 || >=0.2.2-rc.1 || >=0.3.0-rc.4 || >=0.4.0-rc.1 || >=0.4.0-rc.2` — tested against DSH Desktop
+  `0.2.1-rc.3` (static bundle/plugin APIs), `0.2.2-rc.3`, `0.3.0-rc.4`, `0.4.0-rc.1`, and `0.4.0-rc.2` (current reference
+  host: release `0.4.0-rc.2`, Node `24.19.0`). Older DSH releases are rejected
   by the plugin manager as `incompatible-version`; a version exemption can still be granted
   manually.
-- `dsh.compatibility.dshReleases`: `0.2.1-rc.3+`, `0.2.2-rc.1+`, `0.3.0-rc.4+`, `0.4.0-rc.1+` → `compatible`
+- `dsh.compatibility.dshReleases`: `0.2.1-rc.3+`, `0.2.2-rc.1+`, `0.3.0-rc.4+`, `0.4.0-rc.1+`, `0.4.0-rc.2+` → `compatible`
   (market metadata).
-- **DSH 0.4.0-rc.1.** The 0.4 upgrade guides affect other plugin surfaces; the static client
+- **DSH 0.4.0-rc.1 / 0.4.0-rc.2.** The 0.4 upgrade guides affect other plugin surfaces; the static client
   bundle, slots, and `tools` / `webServer` / `sessions` / `workingDirectory` APIs this plugin
-  uses remain compatible. This adaptation updates the compatibility metadata and adds a
-  manifest regression test; the runtime behavior is unchanged.
+  uses remain compatible. 0.17.0 adds the optional `vm_operator` subagent (agent presets +
+  subagent runtime from the 0.4 line) and re-verifies on 0.4.0-rc.2.
 - **DSH 0.3.0 route authentication.** DSH 0.3.0 makes WebServer routes require an authenticated
   peer by default, which returned `401` for local scripts calling `/apk-vm/*`. The plugin's HTTP
   routes and WebSocket upgrades now explicitly declare `auth: 'anonymous'`; its own loopback-only
@@ -959,6 +959,11 @@ All keys are optional; defaults are shown in the **Default** column.
 | `orphanTtlMs` | `7200000` | How long an unbound extra VM stays an orphan (stopped, AVD kept) before it is reclaimed. Rebinding or an explicit takeover adopts it. |
 | `lockEnforcement` | `all` | Operation-lock policy: `all` (hard lock for every other mutating client, including a panel takeover), `agents` (only other agents are blocked; the local panel may still operate a locked VM), `off` (locks are advisory and never block). |
 | `lockControl` | `all` | Who may lock/unlock: `all` (agents or the panel) or `user` (panel/user only; `lock_vm`/`unlock_vm` return an error). |
+| `operatorEnabled` | `true` | Register the `vm_operator` tool and the `apk-vm-operator` agent preset. Set `false` to hide delegation and use `apk_vm` directly (restart required). |
+| `operatorInheritBinding` | `true` | Operator subagents act on the **parent conversation's** VM binding instead of claiming a VM for their own child session. Hot setting. |
+| `operatorMaxConcurrent` | `1` | How many operator dispatches a conversation may have in flight at once (1–8). A further call returns `EOPERATOR_BUSY`. Hot setting. |
+| `operatorPreset` | `apk-vm-operator` | Advanced: agent-preset id the `vm_operator` tool spawns. Keep the default unless you provide your own preset row. |
+| `operatorToolName` | `vm_operator` | Advanced: name of the delegation tool registered in the tool registry. |
 | `armTranslation` | `false` | Use the Google APIs system image (`system-images;android-34;google_apis;x86_64`), which ships Google's `libndk_translation.so` and the `arm64-v8a` ABI so arm64-only APKs install and run on the x86_64 emulator. An explicit `systemImage` wins over this flag. |
 | `avdRoot` | `%USERPROFILE%\.android\avd` | Physical AVD root directory. Point it at another drive to keep multi-GB AVDs off the system disk; existing AVDs can be moved and their `.ini` `path=` updated. Applies to new AVDs, snapshots, storage accounting and the emulator process (`ANDROID_AVD_HOME`). Also accepts `avdHome` as an alias. |
 | `dataPartitionMb` | `6144` | Data-partition size (MB, 1024–16384) written into AVDs created from now on. The emulator allocates a full-size `userdata-qemu.img`, so lowering it shrinks new VMs; an existing AVD needs a data reset. |
@@ -1209,6 +1214,47 @@ H.264 WebSocket (`/apk-vm/instances/<id>/ws`) and falls back to PNG if WebCodecs
 UI automation is live-verified against a multi-instance VM: `find_ui {"text":"Phone"}` returned
 `Phone @ 102,1121`, `assert_text {"text":"Phone"}` found one node, `tap_text {"text":"Phone"}`
 tapped that center and opened the app, and `key HOME` returned to the launcher.
+
+### VM operator subagent (`vm_operator`)
+
+Instead of calling `apk_vm` from the main conversation, agents can **delegate** Android work to a
+dedicated operator subagent. The main agent states the requirement; the operator plans and runs
+the `apk_vm` steps in its own context and returns a short, structured report. The main context
+then only keeps the task, the dispatch record and the final report — not the dozens of
+screenshots, UI dumps and retries.
+
+```jsonc
+{ "task": "Install D:/work/app-debug.apk on the default VM, sign in as qa_team, and confirm the home tab shows 首页. Report the exact texts you verified." }
+```
+
+- **Tool:** `vm_operator` is registered next to `apk_vm` (name configurable through
+  `operatorToolName`). Arguments: `task` (required, self-contained requirement), optional
+  `instance` (VM hint / target), optional `model`, `provider`, `reasoning_effort` (per-call model
+  override; the route is validated against the subagent allow-list) and `name` (operator label).
+  It returns immediately with `{ kind: "activation", name, childId, preset, provider, label }`;
+  the operator's report arrives as a normal subagent completion notice.
+- **Preset:** `apk-vm-operator` is an `@deepseek-ai/dsh-agent-preset` inserted by this plugin's
+  `cordis.patch.yml` (row id `preset-apk-vm-operator`, order 20). It has a specialized
+  Chinese/English system prompt (goal → observe → act → verify → report, with the
+  `STATUS / DID / EVIDENCE / NOT_DONE / NEXT` report format), a restricted tool set (only
+  `apk_vm` via `tool-registry-native` `allow: [apk_vm]`) and the standard compaction plugins for
+  long sessions. The persona is defined once in `lib/vm-operator.js`; `scripts/sync-operator-preset.mjs`
+  regenerates the preset block in `cordis.patch.yml` (`--check` fails when they drift).
+- **Binding inheritance:** when `operatorInheritBinding` is on (default), a subagent carrying
+  the `apk-vm-operator` preset resolves the VM owner by walking its `parentSession` chain to the
+  main session, so `apk_vm` inside the operator acts on the parent's VM (same leases, locks and
+  activity attribution, plus `operatorFor: <child session id>`). Ordinary subagents do **not**
+  inherit and still get `vm-bound`. Set `operatorInheritBinding: false` to give operators their
+  own isolated binding instead.
+- **Concurrency:** at most `operatorMaxConcurrent` (default 1) dispatches run per owner at once;
+  a second call returns `EOPERATOR_BUSY` with the current count. Operators cannot call
+  `vm_operator` recursively. `operatorEnabled: false` hides the tool and requires a restart.
+- **Requirement:** the operator uses DSH's subagent runtime (`ctx.subagents` with the `spawn`
+  provider) and agent presets, which need DSH **0.4.0-rc.1+**. On older hosts the tool returns a
+  clear error and `apk_vm` keeps working directly.
+- **Fallback:** direct `apk_vm` calls remain available; the operator is an optional optimization,
+  not the only way to drive a VM. Design and open questions live in
+  [docs/DESIGN-vm-operator-subagent.md](docs/DESIGN-vm-operator-subagent.md).
 
 ### Panel UI
 
@@ -1626,12 +1672,13 @@ Templates: [bug report](.github/ISSUE_TEMPLATE/bug_report.yml) and
 
 ## Staying compatible with new DSH releases
 
-DSH's plugin API moves quickly. This release was verified against DSH Desktop `0.4.0-rc.1`; the
+DSH's plugin API moves quickly. This release was verified against DSH Desktop `0.4.0-rc.2`; the
 supported range lives in `package.json` (`engines.dsh` and `dsh.compatibility.dshReleases`). The
 plugin is re-checked against new DSH releases on a **weekly** schedule: update DSH, read the
 upgrade guides shipped with the app (`<DSH install>/docs/upgrade-guides/`), check the APIs this
 plugin uses (static bundle export, the `plugins.bundle.config` slot, the `main` /
-`sidebar.panellist` slots, and the host `webServer` / `tools` services), run
+`sidebar.panellist` slots, the host `webServer` / `tools` services, and — for `vm_operator` — the
+subagent runtime, agent presets and the `tool-registry-native` plugin), run
 `npm run check && npm test`, fix breakage, and publish a patch release.
 
 You can run the same periodic check in DSH: create a scheduled task (for example weekly,

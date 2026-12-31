@@ -1,5 +1,22 @@
 # 更新日志（中文）
 
+## 0.17.0 — 2027-01-01
+
+### 新增
+
+- **VM 操作子代理（`vm_operator` + `apk-vm-operator` 预设）**：可以把 Android 操作委派给专用的操作子代理——主会话只写清需求，操作员在自己的上下文里规划并执行 `apk_vm` 步骤，最后回传简短报告（`STATUS / DID / EVIDENCE / NOT_DONE / NEXT`）；主上下文只保留任务、委派记录与报告。
+  - 新工具 `vm_operator`：`task`（必填），可选 `instance`、`model` / `provider` / `reasoning_effort`（单次模型路由覆盖，会校验）与 `name`。**非阻塞**：立即返回 `{ kind: "activation", name, childId, preset, provider, label }`，操作员的报告以普通子代理完成通知送达。
+  - `cordis.patch.yml` 新增插入 `apk-vm-operator` agent preset（`preset-apk-vm-operator`，order 20）：专门的系统提示词、受限工具集（`tool-registry-native` `allow: [apk_vm]`）与标准压缩插件。提示词只在 `lib/vm-operator.js` 定义一次；`scripts/sync-operator-preset.mjs` 生成 `cordis.patch.yml` 中的预设块（`--check` 检查漂移）。
+  - **父会话绑定继承**：`apk-vm-operator` 子代理沿 `parentSession` 链回溯主会话来解析 VM 所有者，因此操作员里的 `apk_vm` 与父会话共用绑定、操作锁与活动记录归属（活动记录带 `operatorFor: <子会话 id>`）。普通子代理不继承，仍收到 `vm-bound`。`operatorInheritBinding: false` 可改为让操作员使用自己的绑定。
+  - 设置：`operatorEnabled`（默认 `true`，需重启）、`operatorInheritBinding`（默认 `true`，热更新）、`operatorMaxConcurrent`（1–8，默认 `1`，热更新）；高级项 `operatorPreset` / `operatorToolName`。
+  - 并发：同一所有者达到 `operatorMaxConcurrent` 个进行中委派时，再调用返回 `EOPERATOR_BUSY`（带当前数量）；操作员不能递归调用 `vm_operator`。
+  - 依赖 DSH 0.4.0-rc.1+（子代理运行时 + agent preset）；旧版会返回清晰错误，`apk_vm` 直连照常可用。
+- 设计与开放问题见 `docs/DESIGN-vm-operator-subagent.md`。
+
+### 兼容性
+
+- 在 DSH Desktop 0.4.0-rc.2 上复核（`vm_operator` 用到 `ctx.subagents`、agent preset 与 `tool-registry-native`）。`engines.dsh` 增加 `>=0.4.0-rc.2`；`dsh.compatibility.dshReleases` 增加 `"0.4.0-rc.2+": "compatible"`。
+
 ## 0.16.2 — 2026-12-27
 
 ### 兼容性

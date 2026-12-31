@@ -132,6 +132,11 @@ curl -X POST http://127.0.0.1:53982/apk-vm/vm \
 | `sharedStopAfterMs` | `3600000` | 挂起后再空闲多久标记为 stopped |
 | `lockEnforcement` | `all` | 操作锁强度：`all` / `agents` / `off` |
 | `lockControl` | `all` | `user` 时只有面板/用户能加解锁 |
+| `operatorEnabled` | `true` | 注册 `vm_operator` 工具与 `apk-vm-operator` 预设；设 `false` 则隐藏委派、只用 `apk_vm`（需重启） |
+| `operatorInheritBinding` | `true` | 操作子代理沿用**父会话**的 VM 绑定（子会话不自己申领）；热更新 |
+| `operatorMaxConcurrent` | `1` | 每个会话同时进行中的 `vm_operator` 委派数上限（1–8），超出返回 `EOPERATOR_BUSY`；热更新 |
+| `operatorPreset` | `apk-vm-operator` | 高级：`vm_operator` 启动的 agent preset id（除非你提供了自己的 preset 行，否则别改） |
+| `operatorToolName` | `vm_operator` | 高级：注册的委派工具名 |
 | `armTranslation` | `false` | 使用 Google APIs 镜像，启用 ARM64 转译 |
 | `avdRoot` | `%USERPROFILE%\.android\avd` | AVD 物理存放根目录；指向其他盘可避免多 GB 的 AVD 占用系统盘（已有 AVD 可移动后改 `.ini` 的 `path=`）。 |
 | `dataPartitionMb` | `6144` | 新建 AVD 的 data 分区大小（MB，1024–16384）。模拟器会按该值创建完整大小的 `userdata-qemu.img`，调小可显著缩小新虚拟机体积；已有 AVD 需重置数据才生效。 |
@@ -222,6 +227,21 @@ curl -X POST http://127.0.0.1:53982/apk-vm/vm \
 - 优先级：`tap_selector` > `tap_text`/`find_ui` > `tap_css` > 原始 `tap`。
 
 安全边界：guest 是 rooted `userdebug` 镜像，把它当作「用户拥有的 rooted 设备」；不要在里面输入真实凭据或隐私数据。
+
+### 委派给 VM 操作子代理（`vm_operator`）
+
+除了主会话直接调 `apk_vm`，也可以把 Android 操作**委派**给专用的操作子代理：主会话只写清需求，操作子代理在自己的上下文里规划、执行 `apk_vm` 步骤，并回传一份简短的结构化报告。主上下文只保留任务、委派记录与最终报告，不保留几十张截图、UI dump 和试错过程。
+
+```jsonc
+{ "task": "在默认 VM 上安装 D:/work/app-debug.apk，用 qa_team 登录，确认首页 tab 显示 首页，并报告你核对过的确切文本。" }
+```
+
+- **工具**：`vm_operator` 与 `apk_vm` 一起注册（`operatorToolName` 可改）。参数：`task`（必填，自包含的需求）、可选 `instance`（目标 VM 提示）、可选 `model` / `provider` / `reasoning_effort`（单次模型覆盖，路由会按子代理 allow-list 校验）与 `name`（操作员标签）。它**立即返回** `{ kind: "activation", name, childId, preset, provider, label }`；操作员的报告会以普通子代理完成通知送达。
+- **预设**：`apk-vm-operator` 是 `cordis.patch.yml` 中插入的 `@deepseek-ai/dsh-agent-preset`（行 id `preset-apk-vm-operator`，order 20）：带专门的操作员系统提示词（目标 → 观察 → 操作 → 验证 → 报告，回执格式 `STATUS / DID / EVIDENCE / NOT_DONE / NEXT`）、受限工具集（`tool-registry-native` `allow: [apk_vm]`，只允许 `apk_vm`）以及标准压缩插件。提示词只在 `lib/vm-operator.js` 定义一次；`scripts/sync-operator-preset.mjs` 负责生成 `cordis.patch.yml` 里的预设块（`--check` 在漂移时报错）。
+- **绑定继承**：`operatorInheritBinding` 默认开启时，带 `apk-vm-operator` 预设的子代理会沿 `parentSession` 链回溯到主会话，因此操作员里的 `apk_vm` 操作的是**父会话的 VM**（租约、锁、活动记录归属都一致，并带 `operatorFor: <子会话 id>`）。普通子代理**不会**继承，仍会收到 `vm-bound`。设 `operatorInheritBinding: false` 可让操作员使用自己的隔离绑定。
+- **并发**：每个所有者同时最多 `operatorMaxConcurrent`（默认 1）个委派；再发返回 `EOPERATOR_BUSY`。操作员不能递归调用 `vm_operator`。`operatorEnabled: false` 会隐藏工具（需重启）。
+- **要求**：`vm_operator` 依赖 DSH 子代理运行时（`ctx.subagents` 的 `spawn` provider）与 agent preset，需要 DSH **0.4.0-rc.1+**；旧版会返回清晰错误，`apk_vm` 直连照常可用。
+- **回退**：直连 `apk_vm` 仍然可用；操作员是可选的省上下文优化，不是唯一入口。设计与开放问题见 [docs/DESIGN-vm-operator-subagent.md](docs/DESIGN-vm-operator-subagent.md)。
 
 ---
 
@@ -323,8 +343,8 @@ curl -X POST http://127.0.0.1:59480/apk-vm/storage -H "content-type: application
 
 ## 十四、兼容性与限制
 
-- DSH 版本：`>= 0.2.1-rc.3 || >= 0.2.2-rc.1 || >= 0.3.0-rc.4 || >= 0.4.0-rc.1`（已在本机 DSH Desktop 0.4.0-rc.1 验证；旧版 0.2.1-rc.3 / 0.2.2-rc.3 / 0.3.0-rc.4 亦曾验证）。
-- **DSH 0.4.0-rc.1**：0.4 的升级指南影响的是其他插件接口；本插件使用的静态客户端 bundle、槽位以及 `tools` / `webServer` / `sessions` / `workingDirectory` 接口仍兼容。本次适配仅更新兼容元数据并补充清单回归测试，运行行为不变。
+- DSH 版本：`>= 0.2.1-rc.3 || >= 0.2.2-rc.1 || >= 0.3.0-rc.4 || >= 0.4.0-rc.1 || >= 0.4.0-rc.2`（已在本机 DSH Desktop 0.4.0-rc.2 验证；旧版 0.2.1-rc.3 / 0.2.2-rc.3 / 0.3.0-rc.4 / 0.4.0-rc.1 亦曾验证）。
+- **DSH 0.4.0-rc.1 / 0.4.0-rc.2**：0.4 的升级指南影响的是其他插件接口；本插件使用的静态客户端 bundle、槽位以及 `tools` / `webServer` / `sessions` / `workingDirectory` 接口仍兼容。0.17.0 新增可选的 `vm_operator` 子代理（0.4 线的 agent preset + 子代理运行时），并在 0.4.0-rc.2 上复核。
 - **DSH 0.3.0 路由鉴权**：0.3.0 起 WebServer 路由默认要求已登录 peer，本插件的 `/apk-vm/*` HTTP 路由与 WebSocket 升级显式声明 `auth: 'anonymous'`，本地脚本、CI 与同源面板可继续调用；插件自身的 loopback 与 Host/Origin 校验保持不变。
 - Windows 需要 AEHD/WHPX；Linux 需要 KVM；macOS 未做真机验证。
 - 每台本地 VM 约 2–3 GB 内存；默认最多 3 台（内存不足时自动降级）。
@@ -353,6 +373,6 @@ Apache-2.0。见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
 
 ## 十七、持续适配新版 DSH（定期巡检）
 
-DSH 插件 API 迭代较快。本版本已针对 DSH Desktop `0.4.0-rc.1` 验证；兼容范围写在 `package.json` 的 `engines.dsh` 与 `dsh.compatibility.dshReleases` 中。插件按**每周**节奏重新核对新版 DSH：更新 DSH → 阅读应用自带的升级指南（`<DSH 安装目录>/docs/upgrade-guides/`）→ 核对本插件用到的静态 bundle、`plugins.bundle.config` 槽位、`main` / `sidebar.panellist` 槽位与 host `webServer` / `tools` 服务 → 运行 `npm run check && npm test` → 修复并发布补丁版本。
+DSH 插件 API 迭代较快。本版本已针对 DSH Desktop `0.4.0-rc.2` 验证；兼容范围写在 `package.json` 的 `engines.dsh` 与 `dsh.compatibility.dshReleases` 中。插件按**每周**节奏重新核对新版 DSH：更新 DSH → 阅读应用自带的升级指南（`<DSH 安装目录>/docs/upgrade-guides/`）→ 核对本插件用到的静态 bundle、`plugins.bundle.config` 槽位、`main` / `sidebar.panellist` 槽位、host `webServer` / `tools` 服务，以及 `vm_operator` 用到的子代理运行时 / agent preset / `tool-registry-native` → 运行 `npm run check && npm test` → 修复并发布补丁版本。
 
 你也可以在 DSH 里配置同样的定期任务：新建每周（例如周一 10:00）的计划任务，提示 agent 对比已安装 DSH 版本与本插件 `engines.dsh`、阅读 DSH 升级指南并运行测试，再决定修复或上报。
