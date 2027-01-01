@@ -47,7 +47,7 @@ same-origin, loopback-only debug HTTP API and an `apk_vm` Agent tool.
 > 当前 **Windows x64 与 Linux x86_64（headless）为端到端已验证平台**；macOS 仅做探测/CI
 > 覆盖，详见 `docs/LINUX-E2E.md`。
 
-**Status:** `0.17.1` · Apache-2.0 · no npm runtime dependencies · no build step.
+**Status:** `0.18.0` · Apache-2.0 · no npm runtime dependencies · no build step.
 
 This is an open-source DSH plugin published on npm as **`dsh-apk-vm`**. Repository:
 [github.com/yuxiaole-bili/dsh-apk-vm](https://github.com/yuxiaole-bili/dsh-apk-vm).
@@ -410,6 +410,29 @@ to the running WebView: it discovers `webview_devtools_remote` sockets, forwards
   polls and returns the elapsed time instead of forcing fixed sleeps.
 - CDP is diagnostic/automation only and is never exposed to the network: the bridge binds to
   loopback and closes its forwards when the Agent call/plugin disposes.
+
+### Actionable results and evidence files (0.18.0)
+
+The 2027-01-01 YuAgent usage report asked for three interface details to be fixed; 0.18.0
+turns them into concrete tool contracts:
+
+- `tap_selector`, `webview` `click` / `wait_for` / `insert_text` return **objects** (never a
+  bare boolean): `{ ok: true, selector, tag, text, x, y, rect, viewport, method }`. A missing
+  selector is a normal tool error (`CDP_SELECTOR_NOT_FOUND` / `CDP_SELECTOR_TIMEOUT`), so the
+  DSH output validator can never reject a successful click.
+- `webview` `list` returns `targets: [{ index, targetId, title, url, type }]`, and a string
+  `webviewTarget` matches a target id **or** a unique substring of its title/url (for example
+  `webviewTarget: "YuAgent"`). `webview` `eval` summaries are capped at `maxChars` (default
+  4000, `0` = unlimited); when the JSON is longer or `saveTo` is given, the full JSON is saved
+  and returned as `resultPath`, with `truncated` and `totalChars`. Functions cannot cross CDP —
+  wrap code in an IIFE (`(() => ... )()`).
+- `wait_for` adds WebView DOM conditions: `testid`, `selector` (open shadow roots pierced) and
+  `predicate` (a JS expression that must become truthy), alongside `http`, `text`, `seconds`.
+  Gesture and click actions accept `settleMs` (0–5000).
+- `screenshot` accepts `saveTo` and `hideKeyboard: true`, returns `path` + `savedTo` + `sha256`;
+  `pull` accepts `dest`/`saveTo` into the workspace (parent folders created) and `logcat` accepts
+  `tag` / `keyword` / `regex` / `saveTo`. `hide_keyboard` dismisses the soft keyboard, and
+  `info` now reports `viewport: { cssW, cssH, dpr, deviceW, deviceH }` plus `keyboard: { visible }`.
 
 Example Agent sequence for a hybrid App:
 
@@ -1210,6 +1233,11 @@ isolated instances created on demand until `maxInstances`). Bindings survive plu
 `owner_status` reports bindings, `claim_vm` / `release_vm` bind and release, and
 `ownerForce=true` (alias `force=true`) is an explicit takeover. Each extra instance has its own
 H.264 WebSocket (`/apk-vm/instances/<id>/ws`) and falls back to PNG if WebCodecs is unavailable.
+
+0.18.0 additions from the usage feedback: `hide_keyboard`; `saveTo` on `screenshot` / `logcat` /
+`webview eval`; `dest` on `pull`; `settleMs` on taps/swipes/clicks; `maxChars`, `testid`,
+`predicate`, `hideKeyboard`, `tag`, `keyword`, `regex` parameters; and structured objects back
+from `tap_selector` / `webview` `click` / `wait_for` / `insert_text`.
 
 UI automation is live-verified against a multi-instance VM: `find_ui {"text":"Phone"}` returned
 `Phone @ 102,1121`, `assert_text {"text":"Phone"}` found one node, `tap_text {"text":"Phone"}`

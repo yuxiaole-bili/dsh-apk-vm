@@ -13,7 +13,7 @@
  * no hypervisor is available), driven through adb by lib/android.js. The design
  * and the open-source framework choices are documented in README.md / DESIGN.md.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, existsSync, readFileSync, realpathSync } from 'node:fs';
 import { promises as fsp } from 'node:fs';
 import net from 'node:net';
@@ -112,7 +112,7 @@ const SCRCPY_JAR = path.join(PLUGIN_DIR, 'lib', 'vendor', 'scrcpy-server-v5.0.1.
  */
 const AGENT_GUIDE_PATH = path.join(PLUGIN_DIR, 'docs', 'AGENTS.md');
 // Single source of truth for the tool action enum (schema + early validation).
-const TOOL_ACTIONS = Object.freeze(["info", "shell", "logcat", "getprop", "setprop", "packages", "install", "push", "pull", "reboot", "root", "force_stop", "clear_data", "uninstall", "rotate", "ui_dump", "inspect_ui", "proxy", "install_ca", "network", "record", "perf", "screenshot", "tap", "swipe", "long_press", "key", "text", "apk_info", "find_ui", "assert_text", "tap_text", "clipboard_get", "clipboard_set", "devices", "attach_device", "detach_device", "start", "stop", "list_instances", "create_instance", "rename_instance", "destroy_instance", "owner_status", "claim_vm", "release_vm", "lock_vm", "unlock_vm", "flow_start", "flow_stop", "flow_list", "flow_replay", "storage", "clean_storage", "skill_list", "skill_get", "skill_save", "skill_delete", "skill_start", "skill_stop", "skill_cancel", "skill_run", "skill_codebook", "control_ui", "control_features", "control_codebook", "control_tap", "control_input", "control_long_press", "control_swipe", "control_assert", "control_wait", "control_launch", "webview", "tap_css", "tap_selector", "type_text", "wait_for", "env_snapshot", "env_restore", "adb", "guide"]);
+const TOOL_ACTIONS = Object.freeze(["info", "shell", "logcat", "getprop", "setprop", "packages", "install", "push", "pull", "reboot", "root", "force_stop", "clear_data", "uninstall", "rotate", "hide_keyboard", "ui_dump", "inspect_ui", "proxy", "install_ca", "network", "record", "perf", "screenshot", "tap", "swipe", "long_press", "key", "text", "apk_info", "find_ui", "assert_text", "tap_text", "clipboard_get", "clipboard_set", "devices", "attach_device", "detach_device", "start", "stop", "list_instances", "create_instance", "rename_instance", "destroy_instance", "owner_status", "claim_vm", "release_vm", "lock_vm", "unlock_vm", "flow_start", "flow_stop", "flow_list", "flow_replay", "storage", "clean_storage", "skill_list", "skill_get", "skill_save", "skill_delete", "skill_start", "skill_stop", "skill_cancel", "skill_run", "skill_codebook", "control_ui", "control_features", "control_codebook", "control_tap", "control_input", "control_long_press", "control_swipe", "control_assert", "control_wait", "control_launch", "webview", "tap_css", "tap_selector", "type_text", "wait_for", "env_snapshot", "env_restore", "adb", "guide"]);
 
 
 let agentGuideCache;
@@ -1954,6 +1954,65 @@ export function apply(ctx, config = {}) {
       );
     }
     throw new Error(`local file not found: ${raw}\nAllowed roots:\n${describeDebugRoots(roots)}`);
+  }
+
+  /** Workspace working directory of the calling agent (saved artifacts may land there). */
+  function workspaceDirFor(exec) {
+    try {
+      const header = exec && exec.agent && exec.agent.session && exec.agent.session.header;
+      const cwd = (header && header.cwd) || (exec && exec.agent && exec.agent.cwd);
+      if (cwd && typeof cwd === 'string') return path.resolve(cwd);
+    } catch {
+      /* no workspace context */
+    }
+    return null;
+  }
+
+  /**
+   * Resolve a host output path for saveTo / dest: the workspace working
+   * directory, the configured roots and the temp dir are writable. Relative
+   * paths resolve against the workspace cwd. Missing parent dirs are created
+   * by the callers (`saveArtifact` does it for them).
+   */
+  function resolveOutputLocal(candidate, exec, defaultName) {
+    const ws = workspaceDirFor(exec);
+    const roots = [...rootsFor(), os.tmpdir(), ...(ws ? [ws] : [])];
+    const raw = String(candidate ?? '').trim();
+    let value;
+    if (raw) value = path.isAbsolute(raw) ? raw : path.resolve(ws || os.tmpdir(), raw);
+    else value = path.join(os.tmpdir(), defaultName || `apk-vm-out-${Date.now()}`);
+    const resolved = path.resolve(value);
+    const key = localPathKey(resolved);
+    const allowed = roots.some((root) => localPathInside(key, localPathKey(root)));
+    if (!allowed) {
+      throw new Error(
+        `output path is outside the allowed roots: ${resolved}\nAllowed roots:\n${describeDebugRoots(roots)}\n` +
+          'Use a workspace-relative path, a path inside the workspace working directory, a configured root, or the temp dir.',
+      );
+    }
+    return resolved;
+  }
+
+  /** Write an artifact to a host path (saveTo), creating parent folders; returns path/bytes/sha256. */
+  async function saveArtifact(candidate, exec, defaultName, data) {
+    const target = resolveOutputLocal(candidate, exec, defaultName);
+    await fsp.mkdir(path.dirname(target), { recursive: true });
+    await fsp.writeFile(target, data);
+    const bytes = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
+    return { path: target, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+  }
+
+  /** sha256 + byte size for an existing artifact (copy path for screenshot saveTo). */
+  async function fileDigest(file) {
+    const bytes = await fsp.readFile(file);
+    return { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+  }
+
+  /** Optional post-input settling delay in ms (0-5000): lets animations/keyboards settle. */
+  async function settleDelay(ms) {
+    const value = Math.max(0, Math.min(5000, Number(ms) || 0));
+    if (value > 0) await new Promise((resolve) => setTimeout(resolve, value));
+    return value;
   }
 
   /** Idempotent background start used by prewarm / auto-start / the Start button. */
@@ -5417,6 +5476,7 @@ export function apply(ctx, config = {}) {
       clearData: (pkg) => vm.clearData(pkg),
       uninstall: (pkg) => vm.uninstall(pkg),
       rotate: (orientation) => vm.rotate(orientation),
+      hideKeyboard: () => vm.hideKeyboard(),
       uiDump: () => vm.uiDump(),
       screenSize: () => vm.screenSize(),
       getProxy: () => vm.getProxy(),
@@ -5504,6 +5564,7 @@ export function apply(ctx, config = {}) {
       clearData: (pkg) => instance.clearData(pkg),
       uninstall: (pkg) => instance.uninstall(pkg),
       rotate: (orientation) => instance.rotate(orientation),
+      hideKeyboard: () => (typeof instance.vm.hideKeyboard === 'function' ? instance.vm.hideKeyboard() : instance.hideKeyboard()),
       uiDump: () => instance.uiDump(),
       screenSize: () => instance.vm.screenSize(),
       getProxy: () => instance.vm.getProxy(),
@@ -6040,9 +6101,12 @@ export function apply(ctx, config = {}) {
       'force_stop, clear_data, uninstall, rotate, ui_dump, inspect_ui, proxy, install_ca, network, record, perf, screenshot, tap, swipe, long_press, key, text, ' +
       'apk_info, find_ui, assert_text, tap_text, clipboard_get, clipboard_set, devices, attach_device, detach_device, start, stop, list_instances, create_instance, rename_instance, destroy_instance, owner_status, claim_vm, release_vm, flow_start, flow_stop, flow_list, flow_replay, storage, clean_storage, ' +
       'skill_list, skill_get, skill_save, skill_delete, skill_start, skill_stop, skill_cancel, skill_run, skill_codebook, control_ui, control_features, control_codebook, control_tap, control_input, control_long_press, control_swipe, control_assert, control_wait, control_launch, ' +
-      'webview, tap_css, tap_selector, type_text, wait_for, env_snapshot, env_restore, adb. ' +
+      'webview, tap_css, tap_selector, type_text, wait_for, hide_keyboard, env_snapshot, env_restore, adb. ' +
       'WebView actions use Chrome DevTools Protocol (CDP): webview list|eval|click|wait_for|insert_text over the app WebView. ' +
       'tap_selector clicks a DOM selector through CDP so CSS/dpr/status-bar math is not needed; type_text injects UTF-8 (including Chinese) through the scrcpy control stream. ' +
+      'tap_selector/click/wait_for/insert_text return structured objects (click info: selector, tag, text, x, y, method; results never use bare booleans). ' +
+      'webview list lists targetId/title/url; webview eval defaults to 4000 summary chars and writes the full JSON to resultPath when truncated; wait_for also accepts predicate JS or testid for WebView polling; ' +
+      'screenshot, pull, logcat and webview eval accept saveTo/dest to write artifacts into the workspace; info.viewport reports the CSS viewport and info.keyboard the soft-keyboard state; hide_keyboard closes the IME. ' +
       'App-operation Skills use a persisted Control Codebook (stable codes such as LOGIN_BTN or A01) instead of raw coordinates; record once with skill_start + control_* then replay with skill_run to reach a page quickly. ' +
       'VM bindings: each extra VM is bound to exactly one conversation session, while the default VM is shared until a session binds it. The tool binds the calling session automatically. owner_status / claim_vm / release_vm inspect or change the binding, and lock_vm / unlock_vm turn it into a hard lock: while locked, every mutating request from another agent or the panel is rejected with vm-locked and ownerForce cannot steal it; only the lock owner can control it (a local admin can force-unlock from the panel). Conflicts return structured codes: vm-bound (another session holds the VM; pass force=true to take it over), vm-locked (unlock first), vm-expired (the previous binding expired; retry to bind again). Please use the guide action for the full model. ' +
       'Multi-instance: pass `instance` to target an isolated VM; omit it to use the calling Agent\'s ' +
@@ -6155,6 +6219,16 @@ export function apply(ctx, config = {}) {
         exists: { type: 'boolean', description: 'control_assert: expected visibility (default true; false asserts absent).' },
         record: { type: 'boolean', description: 'control_*: record the step while a Skill recording is active (default true).' },
         description: { type: 'string', description: 'skill_start/skill_save: optional human description.' },
+        maxChars: { type: 'integer', description: 'webview eval: maximum characters shown in the summary (default 4000; 0 = unlimited). The full value is written to resultPath when truncated (or when saveTo is given).' },
+        settleMs: { type: 'integer', description: 'tap/swipe/long_press/tap_css/tap_selector/tap_text/webview click: optional settle delay after the input in ms (0-5000, default 0).' },
+        hideKeyboard: { type: 'boolean', description: 'screenshot: hide the soft keyboard before capturing (same as action=hide_keyboard).' },
+        saveTo: { type: 'string', description: 'screenshot/logcat/webview eval: save the artifact here (workspace-relative or absolute inside the workspace/roots/temp; parent directories are created).' },
+        dest: { type: 'string', description: 'pull: destination host path (workspace-relative paths and the workspace working directory are allowed; directories are created).' },
+        testid: { type: 'string', description: 'wait_for: wait until the WebView element with data-testid=VALUE is found (open shadow roots supported).' },
+        predicate: { type: 'string', description: 'wait_for: JavaScript expression evaluated in the WebView until it returns a truthy value, e.g. "document.querySelectorAll(\'.item\').length >= 3".' },
+        tag: { type: 'string', description: 'logcat: only lines from this tag (-s TAG).' },
+        keyword: { type: 'string', description: 'logcat: keep only lines containing this substring.' },
+        regex: { type: 'string', description: 'logcat: keep only lines matching this JavaScript regular expression.' },
       },
       required: ['action'],
     },
@@ -6769,17 +6843,31 @@ export function apply(ctx, config = {}) {
       // error even when the VM is stopped, booting or wedged.
       let prevalidatedLocalPath;
       if (action === 'push' || action === 'pull') {
-        prevalidatedLocalPath = resolveDebugLocal(args.path, action === 'push');
+        if (action === 'pull' && (args.dest !== undefined || args.saveTo !== undefined)) {
+          prevalidatedLocalPath = resolveOutputLocal(
+            args.dest !== undefined ? args.dest : args.saveTo,
+            exec,
+            path.basename(String(args.remotePath || 'pulled.bin')) || 'pulled.bin',
+          );
+        } else {
+          prevalidatedLocalPath = resolveDebugLocal(args.path, action === 'push');
+        }
       }
       const status = await ensureToolApiReady(api, action);
       switch (action) {
         case 'info': {
           const result = await api.deviceInfo();
           await api.ensureRoot();
+          const vp = result.viewport || {};
+          const kb = result.keyboard ? result.keyboard.visible : undefined;
+          const extra =
+            vp.cssW && vp.cssH
+              ? ` | viewport ${vp.cssW}x${vp.cssH} CSS @${vp.dpr}x | keyboard=${kb === true ? 'visible' : kb === false ? 'hidden' : 'unknown'}`
+              : '';
           return {
             ok: true,
             setup: { autoSetup: activeAutoSetup().status() },
-            summary: `${api.id} ${status.serial}: Android ${result.identity?.release || '?'} root=${result.root}`,
+            summary: `${api.id} ${status.serial}: Android ${result.identity?.release || '?'} root=${result.root}${extra}`,
             result,
           };
         }
@@ -6789,8 +6877,40 @@ export function apply(ctx, config = {}) {
           return { ok: result.ok, summary: `$ ${args.command}\n${result.stdout || result.stderr || ''}`.slice(0, 20000), result };
         }
         case 'logcat': {
-          const result = await api.logcat({ lines: args.lines, filter: args.filter || '', buffer: args.buffer || '' });
-          return { ok: result.ok, summary: result.lines.slice(-40).join('\n').slice(0, 20000), result };
+          const postFilter = Boolean(args.keyword || args.regex);
+          const rawLines = postFilter ? Math.min(1000, Math.max(Number(args.lines) || 200, 200)) : args.lines;
+          const tagFilter = args.tag ? `-s ${args.tag}` : '';
+          const filter = [args.filter || '', tagFilter].filter(Boolean).join(' ');
+          const result = await api.logcat({ lines: rawLines, filter, buffer: args.buffer || '' });
+          const rawLinesOut = Array.isArray(result.lines) ? result.lines : [];
+          let lines = rawLinesOut;
+          if (args.keyword) lines = lines.filter((line) => String(line).includes(String(args.keyword)));
+          if (args.regex) {
+            let re;
+            try {
+              re = new RegExp(String(args.regex));
+            } catch (error) {
+              throw new Error(`logcat: invalid regex: ${error.message}`);
+            }
+            lines = lines.filter((line) => re.test(String(line)));
+          }
+          const filtered = Boolean(args.keyword || args.regex || args.tag);
+          const text = lines.join('\n');
+          let saved = null;
+          if (args.saveTo) saved = await saveArtifact(args.saveTo, exec, `apk-vm-logcat-${Date.now()}.log`, text);
+          const out = {
+            ...result,
+            lines,
+            text,
+            ...(filtered ? { filtered: true, rawLineCount: rawLinesOut.length } : {}),
+            ...(saved ? { savedTo: saved.path } : {}),
+          };
+          const header = filtered ? `${lines.length} line(s) after filter (of ${rawLinesOut.length})\n` : '';
+          return {
+            ok: result.ok !== false,
+            summary: `${header}${text.slice(-20000)}${saved ? `\n(saved to ${saved.path})` : ''}`.slice(0, 20000),
+            result: out,
+          };
         }
         case 'getprop': {
           const result = await api.getprop(args.name);
@@ -6809,14 +6929,24 @@ export function apply(ctx, config = {}) {
           const y = Number(args.y);
           if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('action=tap requires numeric x and y (device coordinates)');
           const result = await api.input({ type: 'tap', x, y });
-          return { ok: result.ok, summary: `tap ${Math.round(x)},${Math.round(y)} on ${api.id}`, result };
+          const settleMs = await settleDelay(args.settleMs);
+          return {
+            ok: result.ok,
+            summary: `tap ${Math.round(x)},${Math.round(y)} on ${api.id}${settleMs ? ` (settled ${settleMs}ms)` : ''}`,
+            result: { ...result, settleMs },
+          };
         }
         case 'swipe': {
           const coords = [args.x1, args.y1, args.x2, args.y2].map(Number);
           if (!coords.every(Number.isFinite)) throw new Error('action=swipe requires numeric x1,y1,x2,y2');
           const durationMs = Math.max(1, Math.min(60000, Number(args.durationMs) || 300));
           const result = await api.input({ type: 'swipe', x1: coords[0], y1: coords[1], x2: coords[2], y2: coords[3], durationMs });
-          return { ok: result.ok, summary: `swipe ${coords.slice(0, 2).join(',')} -> ${coords.slice(2).join(',')} (${durationMs}ms) on ${api.id}`, result };
+          const settleMs = await settleDelay(args.settleMs);
+          return {
+            ok: result.ok,
+            summary: `swipe ${coords.slice(0, 2).join(',')} -> ${coords.slice(2).join(',')} (${durationMs}ms) on ${api.id}${settleMs ? ` (settled ${settleMs}ms)` : ''}`,
+            result: { ...result, settleMs },
+          };
         }
         case 'long_press': {
           const x = Number(args.x);
@@ -6824,12 +6954,27 @@ export function apply(ctx, config = {}) {
           if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('action=long_press requires numeric x and y');
           const durationMs = Math.max(300, Math.min(60000, Number(args.durationMs) || 800));
           const result = await api.input({ type: 'swipe', x1: x, y1: y, x2: x, y2: y, durationMs });
-          return { ok: result.ok, summary: `long-press ${Math.round(x)},${Math.round(y)} (${durationMs}ms) on ${api.id}`, result };
+          const settleMs = await settleDelay(args.settleMs);
+          return {
+            ok: result.ok,
+            summary: `long-press ${Math.round(x)},${Math.round(y)} (${durationMs}ms) on ${api.id}${settleMs ? ` (settled ${settleMs}ms)` : ''}`,
+            result: { ...result, settleMs },
+          };
         }
         case 'key': {
           if (!args.key) throw new Error('action=key requires key (e.g. HOME, BACK, ENTER)');
           const result = await api.input({ type: 'key', key: args.key });
           return { ok: result.ok, summary: `key ${args.key} on ${api.id}`, result };
+        }
+        case 'hide_keyboard': {
+          if (typeof api.hideKeyboard !== 'function') throw new Error('hide_keyboard: not supported on this VM');
+          const result = await api.hideKeyboard();
+          const summary = result.hidden
+            ? `hid soft keyboard (${result.method}) on ${api.id}`
+            : result.wasVisible === false
+              ? `soft keyboard was not visible on ${api.id}`
+              : `soft keyboard still visible on ${api.id}`;
+          return { ok: true, summary, result };
         }
         case 'text': {
           if (typeof args.text !== 'string' || !args.text) throw new Error('action=text requires a non-empty text string');
@@ -6845,30 +6990,98 @@ export function apply(ctx, config = {}) {
           const target = args.webviewTarget || args.targetId;
           if (action === 'list' || action === 'info') {
             if (typeof api.webviewTargets !== 'function') throw new Error('webview: CDP bridge is unavailable');
-            const targets = await api.webviewTargets();
-            return { ok: true, summary: `${targets.length} WebView target(s) on ${api.id}`, result: { targets, count: targets.length } };
+            const rawTargets = await api.webviewTargets();
+            const targets = (Array.isArray(rawTargets) ? rawTargets : []).map((item, index) => ({
+              index,
+              targetId: item.id,
+              id: item.id,
+              title: item.title || '',
+              url: item.url || '',
+              type: item.type || 'page',
+            }));
+            const listing = targets
+              .map((item) => `[${item.index}] ${item.targetId} | ${item.title || '(untitled)'} | ${item.url} | ${item.type}`)
+              .join('\n');
+            return {
+              ok: true,
+              summary: `${targets.length} WebView target(s) on ${api.id}${listing ? `\n${listing}` : ''}`,
+              result: {
+                targets,
+                count: targets.length,
+                hint: 'Pass webviewTarget as targetId, 1-based index, URL substring, or title substring.',
+              },
+            };
           }
           if (action === 'eval') {
             if (!args.script) throw new Error('webview eval requires script');
             const value = await api.webviewEval(args.script, { target });
-            const preview = previewJsValue(value, 240);
-            return { ok: true, summary: `evaluated JS in WebView on ${api.id} => ${preview}`, result: { value } };
+            const maxChars = args.maxChars === 0 ? 0 : Math.max(200, Math.min(200000, Number(args.maxChars) || 4000));
+            let fullText;
+            try {
+              fullText = JSON.stringify(value, null, 2);
+            } catch {
+              fullText = String(value);
+            }
+            if (fullText === undefined) fullText = String(value);
+            const totalChars = fullText.length;
+            const truncated = maxChars > 0 && totalChars > maxChars;
+            let resultPath = null;
+            if (truncated || args.saveTo) {
+              const saved = await saveArtifact(args.saveTo, exec, `apk-vm-eval-${Date.now()}.json`, fullText);
+              resultPath = saved.path;
+            }
+            const preview = previewJsValue(value, maxChars === 0 ? Math.max(totalChars + 16, 1000) : maxChars);
+            const isFn = value && typeof value === 'object' && value.__type === 'function';
+            const hint = isFn
+              ? `Hint: the expression evaluated to a function (${value.name || 'anonymous'}); call it instead, e.g. "(() => (${args.script})())()".`
+              : undefined;
+            const more = truncated
+              ? ` ... [truncated: showing ${maxChars} of ${totalChars} chars${resultPath ? `; full JSON at ${resultPath}` : ''}]`
+              : '';
+            return {
+              ok: true,
+              summary: `evaluated JS in WebView on ${api.id} => ${preview}${more}${hint ? `\n${hint}` : ''}`,
+              result: {
+                value,
+                totalChars,
+                truncated,
+                maxChars,
+                ...(resultPath ? { resultPath } : {}),
+                ...(hint ? { hint } : {}),
+              },
+            };
           }
           if (action === 'click') {
             if (!args.selector) throw new Error('webview click requires selector');
-            await api.webviewClick(args.selector, { target });
-            return { ok: true, summary: `clicked WebView selector ${args.selector}`, result: { selector: args.selector } };
+            const raw = await api.webviewClick(args.selector, { target });
+            const clicked = raw === true ? { ok: true } : raw && typeof raw === 'object' ? raw : { ok: raw !== false };
+            const settleMs = await settleDelay(args.settleMs);
+            const detail = `${clicked.tag ? ` <${clicked.tag}>` : ''}${clicked.text ? ` "${clicked.text}"` : ''}`;
+            return {
+              ok: clicked.ok !== false,
+              summary: `clicked WebView selector ${args.selector}${detail}${settleMs ? `, settled ${settleMs}ms` : ''}`,
+              result: { ...clicked, selector: args.selector, settleMs },
+            };
           }
           if (action === 'wait_for' || action === 'waitfor') {
             if (!args.selector) throw new Error('webview wait_for requires selector');
             const timeoutMs = Math.max(1, Math.min(120000, Number(args.timeoutMs) || 10000));
-            await api.webviewWaitFor(args.selector, { target, timeoutMs });
-            return { ok: true, summary: `WebView selector ${args.selector} appeared within ${timeoutMs}ms`, result: { selector: args.selector } };
+            const waited = await api.webviewWaitFor(args.selector, { target, timeoutMs });
+            const detail = waited && typeof waited === 'object' && waited.waitedMs !== undefined ? ` after ${waited.waitedMs}ms` : ` within ${timeoutMs}ms`;
+            return {
+              ok: true,
+              summary: `WebView selector ${args.selector} appeared${detail}`,
+              result: { selector: args.selector, ...(waited && typeof waited === 'object' ? waited : {}) },
+            };
           }
           if (action === 'insert_text' || action === 'inserttext' || action === 'type') {
             if (typeof args.text !== 'string' || !args.text) throw new Error('webview insert_text requires text');
-            await api.webviewInsertText(args.text, { target, selector: args.selector });
-            return { ok: true, summary: `inserted ${args.text.length} chars into WebView on ${api.id}`, result: { chars: args.text.length } };
+            const inserted = await api.webviewInsertText(args.text, { target, selector: args.selector });
+            return {
+              ok: true,
+              summary: `inserted ${args.text.length} chars into WebView on ${api.id}`,
+              result: { chars: args.text.length, ...(inserted && typeof inserted === 'object' ? inserted : {}) },
+            };
           }
           throw new Error(`webview: unknown webviewAction ${action}; use list|eval|click|wait_for|insert_text`);
         }
@@ -6908,46 +7121,93 @@ export function apply(ctx, config = {}) {
           const dx = Math.round(x * dpr + offsetX);
           const dy = Math.round(y * dpr + offsetY);
           const result = await api.input({ type: 'tap', x: dx, y: dy });
+          const settleMs = await settleDelay(args.settleMs);
           return {
             ok: result.ok,
-            summary: `tap CSS ${x},${y} -> device ${dx},${dy} (dpr=${dpr}, offset=${offsetX},${offsetY}) on ${api.id}`,
-            result: { css: { x, y }, device: { x: dx, y: dy }, dpr, offset: { x: offsetX, y: offsetY }, input: result },
+            summary: `tap CSS ${x},${y} -> device ${dx},${dy} (dpr=${dpr}, offset=${offsetX},${offsetY}) on ${api.id}${settleMs ? ` (settled ${settleMs}ms)` : ''}`,
+            result: { css: { x, y }, device: { x: dx, y: dy }, dpr, offset: { x: offsetX, y: offsetY }, input: result, settleMs },
           };
         }
         case 'tap_selector': {
           if (!args.selector) throw new Error('action=tap_selector requires selector');
           if (typeof api.webviewClick !== 'function') throw new Error('tap_selector: no CDP/WebView bridge is available');
-          const result = await api.webviewClick(args.selector, { target: args.webviewTarget || args.targetId });
-          return { ok: true, summary: `clicked selector ${args.selector}`, result };
+          const raw = await api.webviewClick(args.selector, { target: args.webviewTarget || args.targetId });
+          const clicked = raw === true ? { ok: true } : raw && typeof raw === 'object' ? raw : { ok: raw !== false };
+          if (clicked.ok === false) throw new Error(`tap_selector failed: ${clicked.error || clicked.reason || 'click did not complete'}`);
+          const settleMs = await settleDelay(args.settleMs);
+          const detail = `${clicked.tag ? ` <${clicked.tag}>` : ''}${clicked.text ? ` "${clicked.text}"` : ''}${
+            clicked.x !== undefined && clicked.x !== null ? ` at CSS ${Math.round(clicked.x)},${Math.round(clicked.y)}` : ''
+          }${clicked.method ? ` via ${clicked.method}` : ''}`;
+          return {
+            ok: true,
+            summary: `clicked selector ${args.selector}${detail}${settleMs ? `, settled ${settleMs}ms` : ''}`,
+            result: { ...clicked, selector: args.selector, settleMs },
+          };
         }
         case 'wait_for': {
           const timeoutMs = Math.max(0, Math.min(120000, Number(args.timeoutMs) || 10000));
           const pollMs = Math.max(25, Math.min(2000, Number(args.pollMs) || 250));
           const started = Date.now();
           const deadline = started + timeoutMs;
-          const mode = args.selector ? 'selector' : args.http ? 'http' : args.text ? 'text' : 'seconds';
+          const wt = args.webviewTarget || args.targetId;
+          const mode = args.predicate ? 'predicate' : args.selector ? 'selector' : args.testid ? 'testid' : args.http ? 'http' : args.text ? 'text' : 'seconds';
           let last = null;
+          if (mode === 'seconds') {
+            const waitMs = Math.min(timeoutMs, Math.max(0, Number(args.seconds || 0) * 1000));
+            await new Promise((resolve) => setTimeout(resolve, waitMs));
+            return { ok: true, summary: `waited ${waitMs}ms on ${api.id}`, result: { mode: 'seconds', waitedMs: waitMs } };
+          }
           while (Date.now() <= deadline) {
-            if (mode === 'seconds') {
-              const waitMs = Math.min(timeoutMs, Math.max(0, Number(args.seconds || 0) * 1000));
-              await new Promise((resolve) => setTimeout(resolve, waitMs));
-              return { ok: true, summary: `waited ${waitMs}ms on ${api.id}`, result: { waitedMs: waitMs } };
-            }
             try {
-              if (mode === 'selector') {
+              if (mode === 'selector' || mode === 'testid') {
+                const selector = mode === 'testid' ? `testid:${args.testid}` : args.selector;
                 if (typeof api.webviewQuery === 'function') {
-                  last = await api.webviewQuery(args.selector, { target: args.webviewTarget || args.targetId });
-                  if (last && last.found) return { ok: true, summary: `selector appeared after ${Date.now() - started}ms`, result: last };
+                  last = await api.webviewQuery(selector, { target: wt });
+                  if (last && last.found) {
+                    const waitedMs = Date.now() - started;
+                    return {
+                      ok: true,
+                      summary: `selector appeared after ${waitedMs}ms: ${selector}${last.tag ? ` <${last.tag}>` : ''}${last.text ? ` "${last.text}"` : ''}`,
+                      result: { mode, selector, waitedMs, ...last },
+                    };
+                  }
+                }
+              } else if (mode === 'predicate') {
+                if (typeof api.webviewEval === 'function') {
+                  const value = await api.webviewEval(String(args.predicate), { target: wt });
+                  const truthy = !(
+                    value === false ||
+                    value === null ||
+                    value === undefined ||
+                    value === 0 ||
+                    value === '' ||
+                    (value && typeof value === 'object' && value.ok === false)
+                  );
+                  last = { value };
+                  if (truthy) {
+                    const waitedMs = Date.now() - started;
+                    return {
+                      ok: true,
+                      summary: `predicate became truthy after ${waitedMs}ms`,
+                      result: { mode, predicate: args.predicate, waitedMs, value },
+                    };
+                  }
                 }
               } else if (mode === 'http') {
                 const response = await fetch(String(args.http), { redirect: 'manual' });
                 last = { status: response.status, ok: response.ok, url: response.url };
-                if (response.ok) return { ok: true, summary: `HTTP ${response.status} after ${Date.now() - started}ms`, result: last };
+                if (response.ok) {
+                  const waitedMs = Date.now() - started;
+                  return { ok: true, summary: `HTTP ${response.status} after ${waitedMs}ms`, result: { mode, waitedMs, ...last } };
+                }
               } else if (mode === 'text') {
                 const dump = await api.uiDump();
                 const needle = String(args.text);
                 last = { nodes: dump.nodes, matched: String(dump.xml || '').includes(needle) };
-                if (last.matched) return { ok: true, summary: `UI text appeared after ${Date.now() - started}ms`, result: last };
+                if (last.matched) {
+                  const waitedMs = Date.now() - started;
+                  return { ok: true, summary: `UI text appeared after ${waitedMs}ms`, result: { mode, waitedMs, ...last } };
+                }
               }
             } catch (error) {
               last = { error: error.message };
@@ -6968,6 +7228,7 @@ export function apply(ctx, config = {}) {
         }
         case 'pull': {
           const localPath = prevalidatedLocalPath || resolveDebugLocal(args.path, false);
+          await fsp.mkdir(path.dirname(localPath), { recursive: true });
           const result = await api.pullFile(args.remotePath, localPath);
           return { ok: true, summary: `pulled ${args.remotePath} -> ${result.localPath}`, result };
         }
@@ -6997,12 +7258,27 @@ export function apply(ctx, config = {}) {
           return { ok: result.ok, summary: `uninstalled ${args.packageName}`, result };
         }
         case 'screenshot': {
-          if (args.overlay === true) {
-            const result = await api.screenshotAnnotated();
-            return { ok: true, summary: `annotated screenshot (${result.nodes} nodes) saved to ${result.path}`, result };
+          if (args.hideKeyboard === true && typeof api.hideKeyboard === 'function') {
+            try {
+              await api.hideKeyboard();
+            } catch {
+              /* best effort */
+            }
           }
-          const result = await api.screenshot();
-          return { ok: true, summary: `${api.id}: screenshot saved to ${result.path} (${result.bytes} bytes)`, result };
+          let result = args.overlay === true ? await api.screenshotAnnotated() : await api.screenshot();
+          if (args.saveTo) {
+            const target = resolveOutputLocal(args.saveTo, exec, `apk-vm-shot-${Date.now()}.png`);
+            await fsp.mkdir(path.dirname(target), { recursive: true });
+            await fsp.copyFile(result.path, target);
+            const digest = await fileDigest(target);
+            result = { ...result, sourcePath: result.path, savedTo: target, path: target, bytes: digest.bytes, sha256: digest.sha256 };
+          }
+          const kind = args.overlay === true ? `annotated screenshot (${result.nodes} nodes)` : `${api.id}: screenshot`;
+          return {
+            ok: true,
+            summary: `${kind} saved to ${result.path} (${result.bytes} bytes${result.sha256 ? `, sha256 ${result.sha256.slice(0, 16)}…` : ''})`,
+            result,
+          };
         }
         case 'rotate': {
           const result = await api.rotate(args.mode || args.orientation || 'landscape');
@@ -7076,10 +7352,11 @@ export function apply(ctx, config = {}) {
           const target = parseUiNodes(dump.xml).find((node) => uiNodeMatches(node, args) && node.center);
           if (!target) throw new Error(`tap_text: no matching UI node for ${args.text || args.resourceId || args.contentDesc || ''}`);
           const result = await api.input({ type: 'tap', x: target.center.x, y: target.center.y });
+          const settleMs = await settleDelay(args.settleMs);
           return {
             ok: result.ok,
-            summary: `tapped ${target.text || target.contentDesc || target.resourceId || target.className} at ${target.center.x},${target.center.y}`,
-            result: { target, input: result },
+            summary: `tapped ${target.text || target.contentDesc || target.resourceId || target.className} at ${target.center.x},${target.center.y}${settleMs ? ` (settled ${settleMs}ms)` : ''}`,
+            result: { target, input: result, settleMs },
           };
         }
         case 'clipboard_get': {

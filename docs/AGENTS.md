@@ -96,8 +96,9 @@ multi-step Android task can be delegated instead of driven from this conversatio
   `long_press`, `key`, `text` (device coordinates), `type_text` (UTF-8, Chinese supported)
 - **WebView / CDP:** `webview` (`list|eval|click|wait_for|insert_text|info`), `tap_css`,
   `tap_selector`
-- **Debug:** `shell`, `adb` (raw argv), `logcat`, `getprop`, `setprop`, `root`, `screenshot`
-  (`overlay: true` draws UIAutomator boxes), `record`, `perf`, `rotate`
+- **Debug:** `shell`, `adb` (raw argv), `logcat` (`tag`, `keyword`, `regex`, `saveTo`), `getprop`,
+  `setprop`, `root`, `screenshot` (`overlay: true` draws UIAutomator boxes; `saveTo`,
+  `hideKeyboard`), `record`, `perf`, `rotate`, `hide_keyboard`
 - **Instances & bindings:** `list_instances`, `create_instance`, `rename_instance`,
   `destroy_instance`, `owner_status` (binding status), `claim_vm` (bind), `release_vm` (release),
   `lock_vm`, `unlock_vm`, `ownerForce` (alias `force`, explicit takeover)
@@ -133,6 +134,30 @@ multi-step Android task can be delegated instead of driven from this conversatio
 { "action": "webview", "webviewAction": "eval",
   "script": "(() => ({ w: innerWidth, coarse: matchMedia('(pointer: coarse)').matches }))()" }
 ```
+
+### Result shapes and evidence files (0.18.0)
+
+- `tap_selector`, `webview` `click`, `wait_for` and `insert_text` return **objects**, for example
+  `{ ok: true, selector, tag, text, x, y, rect, viewport, method }`; a missing selector is a
+  normal tool error (`CDP_SELECTOR_NOT_FOUND` / `CDP_SELECTOR_TIMEOUT`).
+- `webview` `list` returns `targets` with `{ index, targetId, title, url, type }`; a string
+  `webviewTarget` matches a target id, or a unique substring of its title or url.
+- `webview` `eval` summaries are capped at `maxChars` (default 4000; 0 = unlimited). When the
+  JSON is longer, or `saveTo` is set, the full JSON is written to a file and returned as
+  `resultPath`; the result also reports `truncated` and `totalChars`. A function value comes back
+  as `{ __type: "function", name }` — wrap code in an IIFE to get a value, for example
+  `(() => [...document.querySelectorAll('.card')].map(e => e.textContent))()`.
+- `wait_for` supports WebView DOM waits: `testid` (`data-testid`), `selector` (CSS, open shadow
+  roots pierced), `predicate` (a JS expression that must become truthy, for example
+  `document.querySelectorAll('.card').length === 3`), plus `http`, `text` and `seconds`.
+- `screenshot` accepts `saveTo` (workspace-relative or absolute under the workspace, temp or
+  allowed roots) and `hideKeyboard: true`; the result includes `path`, `savedTo` and `sha256`.
+  `pull` accepts `dest`/`saveTo` (workspace destination, parent folders are created).
+- `info` reports `viewport: { cssW, cssH, dpr, deviceW, deviceH }` and `keyboard: { visible }`.
+  `hide_keyboard` dismisses the soft keyboard; `tap`/`swipe`/`long_press`/`tap_css`/
+  `tap_selector`/`tap_text`/webview `click` accept `settleMs` (0-5000) to wait after the gesture.
+- `logcat` accepts `tag` (filter by tag), `keyword`, `regex` and `saveTo`; the summary says how
+  many lines matched, and large logs can be written to a file instead of being printed.
 
 ## First call in a new conversation
 

@@ -243,6 +243,16 @@ curl -X POST http://127.0.0.1:53982/apk-vm/vm \
 - **要求**：`vm_operator` 依赖 DSH 子代理运行时（`ctx.subagents` 的 `spawn` provider）与 agent preset，需要 DSH **0.4.0-rc.1+**；旧版会返回清晰错误，`apk_vm` 直连照常可用。
 - **回退**：直连 `apk_vm` 仍然可用；操作员是可选的省上下文优化，不是唯一入口。设计与开放问题见 [docs/DESIGN-vm-operator-subagent.md](docs/DESIGN-vm-operator-subagent.md)。
 
+### 0.18.0 反馈优化：结果对象、证据文件与 DOM 等待
+
+按 2027-01-01 YuAgent 使用反馈修正了界面细节，并补齐了验证时的常用接口：
+
+- `tap_selector`、`webview` 的 `click` / `wait_for` / `insert_text` 现在返回**对象**（不再是布尔值）：`{ ok, selector, tag, text, x, y, rect, viewport, method }`，不会再触发 DSH 的 `"value.result" must be an object` 校验错误；找不到选择器/超时是正常工具错误（`CDP_SELECTOR_NOT_FOUND` / `CDP_SELECTOR_TIMEOUT`）。
+- `webview list` 返回 `targets: [{ index, targetId, title, url, type }]`；`webviewTarget` 字符串既可匹配 `targetId`，也可匹配标题/网址的唯一子串（如 `"YuAgent"`）。
+- `webview eval` 摘要默认最多 4000 字符（`maxChars`，0 表示不限）；超长或传了 `saveTo` 时，完整 JSON 保存为文件并在 `resultPath` 返回，同时给出 `truncated` 与 `totalChars`。函数无法跨 CDP 传输，需用 IIFE 求值。
+- `wait_for` 新增 WebView DOM 条件：`testid`、`selector`（穿透 open shadow root）与 `predicate`（返回 truthy 的 JS 表达式）；点击/手势动作支持 `settleMs`（0–5000）。
+- `screenshot` 支持 `saveTo` 与 `hideKeyboard: true`，返回 `path` + `savedTo` + `sha256`；`pull` 支持 `dest`/`saveTo` 写入工作区（自动建目录）；`logcat` 支持 `tag` / `keyword` / `regex` / `saveTo`；新增 `hide_keyboard` 动作；`info` 增补 `viewport: { cssW, cssH, dpr, deviceW, deviceH }` 与 `keyboard: { visible }`。
+
 ---
 
 ## 十一、HTTP API 摘要

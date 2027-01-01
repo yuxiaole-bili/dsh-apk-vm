@@ -177,6 +177,8 @@ test('CdpSession click falls back to element.click without a usable box', async 
         ok: true,
         rect: null,
         clickable: true,
+        tag: 'button',
+        text: 'Submit',
         viewport: { width: 320, height: 640 },
       },
     },
@@ -186,10 +188,15 @@ test('CdpSession click falls back to element.click without a usable box', async 
   assert.equal(socket.sent[1].method, 'Runtime.evaluate');
   assert.match(socket.sent[1].params.expression, /element\.click\(\)/);
   socket.reply(socket.sent[1].id, {
-    result: { type: 'object', value: { ok: true } },
+    result: { type: 'object', value: { ok: true, tag: 'button', text: 'Submit' } },
   });
 
-  assert.equal(await clicked, true);
+  const clickResult = await clicked;
+  assert.equal(clickResult.ok, true);
+  assert.equal(clickResult.selector, '[data-testid="submit"]');
+  assert.equal(clickResult.method, 'dom');
+  assert.equal(clickResult.tag, 'button');
+  assert.equal(clickResult.text, 'Submit');
 });
 
 test('CdpSession.insertText sends the exact Unicode text via Input.insertText', async (t) => {
@@ -203,7 +210,7 @@ test('CdpSession.insertText sends the exact Unicode text via Input.insertText', 
   assert.equal(socket.sent[0].method, 'Input.insertText');
   assert.deepEqual(socket.sent[0].params, { text });
   socket.reply(socket.sent[0].id, {});
-  assert.equal(await inserted, true);
+  assert.deepEqual(await inserted, { ok: true, chars: text.length });
 });
 
 function socketTable(...names) {
@@ -511,5 +518,3 @@ test('CdpSession.evaluateJson retries plain evaluate when the wrapper is a synta
   socket.reply(socket.sent[1].id, { result: { type: 'string', value: 'ok' } });
   assert.equal(await retried, 'ok');
 });
-
-

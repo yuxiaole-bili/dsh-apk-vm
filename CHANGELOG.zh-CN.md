@@ -1,5 +1,20 @@
 # 更新日志（中文）
 
+## 0.18.0 — 2027-01-01
+
+### 新增
+
+- **按 2027-01-01 YuAgent 使用反馈优化**：修掉反馈里的三项界面细节，并补上验证时反复手写的读数和留证接口。
+  - `tap_selector`、`webview` 的 `click` / `wait_for` / `insert_text` 返回**对象**（`{ ok, selector, tag, text, x, y, rect, viewport, method }`）而不是布尔值，不再触发 DSH 的 `"value.result" must be an object` 校验错误；找不到选择器是正常工具错误（`CDP_SELECTOR_NOT_FOUND` / `CDP_SELECTOR_TIMEOUT`）。
+  - `webview list` 返回 `targets`（含 `index / targetId / title / url / type`）；字符串 `webviewTarget` 既可匹配 targetId，也可匹配标题/网址的唯一子串。`webview eval` 摘要默认截断到 `maxChars`（默认 4000，0 为不限），超长或传 `saveTo` 时完整 JSON 写入文件并在 `resultPath` 返回，同时给出 `truncated` 与 `totalChars`。
+  - `wait_for` 新增 `testid`、`selector`（穿透 open shadow root）与 `predicate`（truthy JS 表达式）DOM 条件；点击/手势动作支持 `settleMs`（0–5000）。
+  - `screenshot` 支持 `saveTo` 与 `hideKeyboard`，返回 `savedTo` + `sha256`；`pull` 支持 `dest` / `saveTo` 写入工作区（自动建目录）；`logcat` 支持 `tag` / `keyword` / `regex` / `saveTo`；新增 `hide_keyboard` 动作；`info` 增补 `viewport: { cssW, cssH, dpr, deviceW, deviceH }` 与 `keyboard: { visible }`。
+- 新增 `spike/feedback-0180-test.mjs` 回归测试（CDP 返回对象契约、工具 schema/动作面、指南关键词），已接入 `npm test`。
+
+### 文档
+
+- `docs/AGENTS.md`、`README.md`、`README.zh-CN.md` 同步说明新的返回结构、`saveTo`/`dest` 留证、DOM 等待、`settleMs`、`hide_keyboard` 与 `viewport`。
+
 ## 0.17.1 — 2027-01-01
 
 ### 修复

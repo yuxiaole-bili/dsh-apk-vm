@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.18.0 — 2027-01-01
+
+### Added
+
+- **Usage-feedback round** — fixes the three interface details raised in the 2027-01-01 YuAgent
+  usage report and adds the evidence / DOM helpers agents kept hand-rolling:
+  - `tap_selector`, `webview` `click` / `wait_for` / `insert_text` now return **structured
+    objects** (`{ ok, selector, tag, text, x, y, rect, viewport, method }`) instead of booleans,
+    so DSH's output validator no longer rejects a successful click with
+    `"value.result" must be an object`. A missing selector is a normal tool error
+    (`CDP_SELECTOR_NOT_FOUND` / `CDP_SELECTOR_TIMEOUT`).
+  - `webview list` returns `targets` with `index / targetId / title / url / type`; a string
+    `webviewTarget` may match a target id **or** a unique substring of its title/url. `webview`
+    `eval` summaries are capped at `maxChars` (default 4000, `0` = unlimited) and spill the full
+    JSON to `resultPath` with `truncated` and `totalChars`.
+  - `wait_for` accepts `testid`, `selector` (open shadow roots pierced) and `predicate` DOM
+    conditions; gesture and click actions accept `settleMs` (0–5000).
+  - `screenshot` adds `saveTo` + `hideKeyboard` and returns `savedTo` + `sha256`; `pull` adds
+    `dest` / `saveTo` into the workspace (parent folders created); `logcat` adds
+    `tag` / `keyword` / `regex` / `saveTo`; new `hide_keyboard` action; `info` adds
+    `viewport: { cssW, cssH, dpr, deviceW, deviceH }` and `keyboard: { visible }`.
+- `spike/feedback-0180-test.mjs`: hermetic regression suite for the CDP object contracts, tool
+  schema/action surface and guide keywords; wired into `npm test`.
+
+### Documentation
+
+- `docs/AGENTS.md`, `README.md` and `README.zh-CN.md` document the result shapes, `saveTo`/`dest`
+  evidence files, DOM waits, `settleMs`, `hide_keyboard` and `viewport`.
+
 ## 0.17.1 — 2027-01-01
 
 ### Fixed
