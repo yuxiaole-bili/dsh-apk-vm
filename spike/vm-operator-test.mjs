@@ -229,7 +229,10 @@ assert.ok(operatorTool && typeof operatorTool.execute === 'function', 'vm_operat
 // Tool schema / description contract.
 assert.equal(operatorTool.name, 'vm_operator');
 assert.deepEqual(operatorTool.parameters.required, ['task']);
-assert.deepEqual(Object.keys(operatorTool.parameters.properties).sort(), ['instance', 'model', 'name', 'provider', 'reasoning_effort', 'task'].sort());
+assert.deepEqual(
+  Object.keys(operatorTool.parameters.properties).sort(),
+  ['artifactDir', 'attachments', 'checklist', 'instance', 'model', 'name', 'provider', 'reasoning_effort', 'task'].sort(),
+);
 assert.equal(operatorTool.parameters.additionalProperties, false);
 assert.match(operatorTool.description, /Returns immediately after dispatch/, 'description says the dispatch is non-blocking');
 assert.match(operatorTool.description, /apk_vm directly is cheaper/, 'description tells the main agent when to call apk_vm directly');
@@ -354,6 +357,7 @@ function deferred() {
 
 const activations = [];
 const pendingResults = [];
+const sends = [];
 fakeSubagents = {
   getProvider: (name) => (name === 'spawn' ? { name: 'spawn', capabilities: { agentPreset: true, agentOptions: true } } : undefined),
   startActivation: async (spec) => {
@@ -366,6 +370,10 @@ fakeSubagents = {
       result: pending.promise,
       dispose: async () => {},
     };
+  },
+  sendMessage: async (sender, targetId, content, options) => {
+    sends.push({ sender, targetId, content, options });
+    return 'message-1';
   },
 };
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -457,6 +465,115 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
   await settle();
 
   console.log('PASS vm_operator dispatch: guards, non-blocking activation, prompt, busy slot, model route');
+}
+
+// ═══ 6. 0.18.1 feedback: artifacts, attachments, checklist, progress ═══
+{
+  assert.ok(apkTool.parameters.properties.content, 'apk_vm schema has content (save_artifact)');
+  assert.ok(apkTool.parameters.properties.dir, 'apk_vm schema has dir (artifact_manifest)');
+  assert.ok(
+    apkTool.parameters.properties.summary &&
+      apkTool.parameters.properties.phase &&
+      apkTool.parameters.properties.done &&
+      apkTool.parameters.properties.total,
+    'apk_vm schema has operator_progress args',
+  );
+
+  // Pure helpers.
+  assert.equal(V.normalizeOperatorChecklist([' A ', 'B', 'A', '', 3, 'x'.repeat(400)]).length, 3);
+  assert.ok(V.normalizeOperatorChecklist(['x'.repeat(400)])[0].length <= 300);
+  assert.equal(V.sanitizeOperatorArtifactDir('audit/ui-1'), 'audit/ui-1');
+  assert.equal(V.sanitizeOperatorArtifactDir('../escape'), '');
+  assert.equal(V.sanitizeOperatorArtifactDir('C:\\Windows'), '');
+  assert.equal(V.sanitizeOperatorArtifactDir('/abs'), '');
+  assert.equal(V.sanitizeOperatorArtifactDir('a/./b'), 'a/b');
+  assert.match(V.defaultOperatorArtifactDir('UI Audit!'), /^\.apk-vm\/operator\/\d{8}-\d{6}-ui-audit$/);
+  const prog = V.formatOperatorProgress({ summary: 'page 3 audited', phase: 'audit', done: 3, total: 5 });
+  assert.equal(prog.text, '[vm_operator progress] 3/5 (60%) · audit — page 3 audited');
+  assert.throws(() => V.formatOperatorProgress({ summary: '' }), /non-empty summary/);
+  assert.throws(() => V.formatOperatorProgress({ summary: 'x'.repeat(401) }), /too long/);
+
+  // Workspace-backed dispatch: default artifactDir, checklist, attachments.
+  const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'apk-vm-op-ws-'));
+  const wsHeader = { id: 'session-ws', cwd: wsDir };
+  sessions.set(wsHeader.id, { id: wsHeader.id, header: wsHeader });
+  const wsExec = { agent: { session: { id: wsHeader.id, header: wsHeader }, cwd: wsDir }, signal };
+  fs.writeFileSync(path.join(wsDir, 'notes.md'), '# Audit notes\ncheck the composer\n');
+  fs.writeFileSync(path.join(wsDir, 'ref.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]));
+
+  const wsDispatch = await operatorTool.execute({ task: '审查设置页', checklist: ['首页能不能打开', '返回键是否可用'] }, wsExec);
+  assert.equal(wsDispatch.ok, true, `default artifactDir dispatch: ${quiet(wsDispatch.summary)}`);
+  assert.match(wsDispatch.result.artifactDir, /^\.apk-vm\/operator\//);
+  assert.ok(fs.existsSync(path.join(wsDir, wsDispatch.result.artifactDir)), 'default artifactDir is created in the workspace');
+  const wsSpec = activations[activations.length - 1];
+  assert.ok(wsSpec.prompt[0].text.includes('【产物落盘】'));
+  assert.ok(wsSpec.prompt[0].text.includes(`${wsDispatch.result.artifactDir}/REPORT.md`));
+  assert.ok(wsSpec.prompt[0].text.includes('【必测 checklist'));
+  assert.ok(wsSpec.prompt[0].text.includes('1. 首页能不能打开'));
+  assert.ok(wsSpec.prompt[0].text.includes('CHECKLIST:'));
+  pendingResults[pendingResults.length - 1].resolve({ ok: true });
+  await settle();
+
+  const explicit = await operatorTool.execute(
+    { task: '审查商品页', artifactDir: 'audit-out/ui-1', checklist: ['首屏渲染'], attachments: ['notes.md', 'ref.png'] },
+    wsExec,
+  );
+  assert.equal(explicit.ok, true, `explicit artifactDir dispatch: ${quiet(explicit.summary)}`);
+  assert.equal(explicit.result.artifactDir, 'audit-out/ui-1');
+  assert.ok(fs.existsSync(path.join(wsDir, 'audit-out', 'ui-1')), 'explicit artifactDir created');
+  assert.equal(explicit.result.attachments.length, 2);
+  assert.equal(explicit.result.attachments[0].kind, 'text');
+  assert.equal(explicit.result.attachments[1].kind, 'image');
+  const expSpec = activations[activations.length - 1];
+  assert.ok(expSpec.prompt[0].text.includes('audit-out/ui-1/REPORT.md'));
+  assert.ok(expSpec.prompt[0].text.includes('check the composer'), 'text attachment is inlined');
+  assert.ok(expSpec.prompt[0].text.includes('attachments/ref.png'), 'image attachment is described');
+  assert.ok(fs.existsSync(path.join(wsDir, 'audit-out', 'ui-1', 'attachments', 'ref.png')));
+  assert.ok(fs.existsSync(explicit.result.attachments[1].tempPath), 'image is copied to a temp path');
+  pendingResults[pendingResults.length - 1].resolve({ ok: true });
+  await settle();
+
+  // Bad artifactDir is rejected before reserving a slot.
+  const badDir = await operatorTool.execute({ task: 'x', artifactDir: '../escape' }, wsExec);
+  assert.equal(badDir.ok, false);
+  assert.match(badDir.summary, /artifactDir must be a workspace-relative path/);
+
+  // Host-only actions: save_artifact, artifact_manifest.
+  const saved = await apkCall({ action: 'save_artifact', saveTo: 'audit-out/ui-1/REPORT.md', content: '# report\nhello' }, wsExec);
+  assert.equal(saved.ok, true, `save_artifact: ${quiet(saved.summary)}`);
+  assert.equal(fs.readFileSync(path.join(wsDir, 'audit-out', 'ui-1', 'REPORT.md'), 'utf8'), '# report\nhello');
+  assert.equal(saved.result.bytes, Buffer.byteLength('# report\nhello'));
+  assert.equal(saved.result.sha256.length, 64);
+  const emptySave = await apkCall({ action: 'save_artifact', saveTo: 'x.md', content: '' }, wsExec);
+  assert.equal(emptySave.ok, false);
+
+  const manifest = await apkCall({ action: 'artifact_manifest', dir: 'audit-out/ui-1' }, wsExec);
+  assert.equal(manifest.ok, true, `artifact_manifest: ${quiet(manifest.summary)}`);
+  const manifestFile = JSON.parse(fs.readFileSync(path.join(wsDir, 'audit-out', 'ui-1', 'manifest.json'), 'utf8'));
+  assert.equal(manifestFile.version, 1);
+  assert.ok(manifestFile.files.some((f) => f.path === 'REPORT.md' && f.bytes === Buffer.byteLength('# report\nhello')));
+  assert.ok(manifestFile.files.some((f) => f.path === 'attachments/ref.png' && f.kind === 'image'));
+  assert.ok(!manifestFile.files.some((f) => f.path === 'manifest.json'), 'manifest excludes itself');
+  assert.equal(manifestFile.count, manifestFile.files.length);
+
+  // operator_progress: only operator sessions; sends to the parent session; validated.
+  const beforeSends = sends.length;
+  const progress = await apkTool.execute({ action: 'operator_progress', summary: 'audited 3 of 5 pages', phase: 'audit', done: 3, total: 5 }, operatorExec);
+  assert.equal(progress.ok, true, `operator_progress: ${quiet(progress.summary)}`);
+  assert.equal(progress.result.text, '[vm_operator progress] 3/5 (60%) · audit — audited 3 of 5 pages');
+  assert.equal(sends.length, beforeSends + 1);
+  assert.equal(sends[sends.length - 1].targetId, 'session-main');
+  assert.equal(sends[sends.length - 1].content[0].text, progress.result.text);
+
+  const progressDenied = await apkTool.execute({ action: 'operator_progress', summary: 'x' }, mainExec);
+  assert.equal(progressDenied.ok, false);
+  assert.match(progressDenied.summary, /only available to the APK VM Operator subagent/);
+  const progressEmpty = await apkTool.execute({ action: 'operator_progress', summary: '' }, operatorExec);
+  assert.equal(progressEmpty.ok, false);
+  assert.match(progressEmpty.summary, /non-empty summary/);
+
+  fs.rmSync(wsDir, { recursive: true, force: true });
+  console.log('PASS operator 0.18.1: artifactDir, attachments, checklist, save_artifact, manifest, progress');
 }
 
 // ── 6. Hot setting: operatorMaxConcurrent via the real settings route ──────

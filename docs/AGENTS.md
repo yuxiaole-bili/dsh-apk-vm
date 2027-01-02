@@ -51,17 +51,36 @@ multi-step Android task can be delegated instead of driven from this conversatio
 
 - The `task` must be self-contained: what to do, on which VM, what to verify, and what evidence
   to return. The operator runs `apk_vm` in its own context and replies with
-  `STATUS / DID / EVIDENCE / NOT_DONE / NEXT`.
+  `STATUS / DID / EVIDENCE / CHECKLIST / NOT_DONE / ARTIFACTS / NEXT`.
 - `vm_operator` returns immediately (`kind: "activation"`); the report arrives later as a
-  subagent completion notice. Do not poll it in a loop.
+  subagent completion notice. Do not poll it in a loop. You can steer the running operator with
+  the normal `send_message` tool (its name is in the result).
 - Optional arguments: `instance` (target VM hint), `model` / `provider` / `reasoning_effort`
   (one-off model choice) and `name` (label for the operator).
+- **Delivery contract (0.18.1):**
+  - `artifactDir`: workspace-relative directory for the operator's outputs (default
+    `.apk-vm/operator/<stamp>-<label>` when the session has a workspace). The operator saves
+    screenshots with `screenshot {saveTo}`, text reports with the host-only
+    `apk_vm {action: "save_artifact", saveTo, content}`, and ends with
+    `apk_vm {action: "artifact_manifest", dir}` — the manifest lists `path / bytes / sha256`.
+    Reference files by their exact name relative to this directory.
+  - `attachments`: up to 20 host paths (workspace-relative or allowed roots/temp). Text files are
+    inlined (12k chars each / 30k total); images are copied to `<artifactDir>/attachments/` and a
+    temp path is given for `push`; other files are listed with size/sha256.
+  - `checklist`: up to 30 must-check items. The operator answers every item in its `CHECKLIST:`
+    section (`covered` / `partially` / `blocked` + evidence) and puts any blocked item at the
+    top (`BLOCKED: ...`).
+  - The operator reports progress with `apk_vm {action: "operator_progress", summary, phase?, done?, total?}`
+    (host-only, operator sessions only). The parent conversation receives
+    `[vm_operator progress] 3/5 (60%) · audit — ...` as a message.
 - The operator inherits **this conversation's VM binding**, so locks, leases and the activity
   log attribute its `apk_vm` calls to this session (`operatorFor: <child session id>`). You can
   keep calling `apk_vm` yourself when a single quick step is cheaper than a delegation.
 - An operator cannot call `vm_operator` recursively; a conversation has at most
   `operatorMaxConcurrent` dispatches (default 1) in flight (`EOPERATOR_BUSY`).
 - On older DSH hosts the tool returns a clear error — use `apk_vm` directly.
+- Host-only helper actions (`save_artifact`, `artifact_manifest`, `operator_progress`) never
+  touch a VM: they work without readiness, a binding or a VM handle.
 
 ## Standard loop
 
@@ -106,6 +125,9 @@ multi-step Android task can be delegated instead of driven from this conversatio
 - **Flows and skills:** `flow_*` (record/replay a journey), `skill_*` (persisted app-operation
   skills with a Control Codebook), `control_*` (semantic-code tap/input, more layout-stable
   than coordinates)
+- **Host-only helpers:** `save_artifact` (write text to a workspace path), `artifact_manifest`
+  (write `manifest.json` for a directory: `path / bytes / sha256`), `operator_progress` (operator
+  checkpoint to its parent conversation). These never touch the VM.
 - **This guide:** `guide` (returns this Markdown; no device access needed)
 
 ## Coordinates: three rules

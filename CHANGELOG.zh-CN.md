@@ -1,5 +1,22 @@
 # 更新日志（中文）
 
+## 0.18.1 — 2027-01-02
+
+### 新增
+
+- **VM 操作员交付协议**：把 2027-01-01 的 VM 操作员使用反馈（一次真实的 26 分钟 `ui-visual-audit` 委派）落成可选的 `vm_operator` 参数与宿主专用辅助动作，已有调用不受影响：
+  - `artifactDir`（工作区相对路径；会话有工作区时默认 `.apk-vm/operator/<stamp>-<label>`）：产物直接落到工作区。截图用 `screenshot {saveTo}`，报告用宿主专用 `save_artifact {saveTo, content}`，结束前 `artifact_manifest {dir}` 写 `manifest.json`（`path / bytes / sha256`）；brief 要求报告里的文件名与落盘文件完全一致。
+  - `attachments`（≤20 个宿主路径）：文本文档内联（单文件 12k / 总 30k 字符），图片复制到 `<artifactDir>/attachments/` 并给 temp 路径供 `push`，其它文件只列大小/sha256。
+  - `checklist`（≤30 项）：操作员必须在 `CHECKLIST:` 段逐项回答（covered / partially / blocked + 证据），blocked 项置顶 `BLOCKED:`。
+  - `apk_vm {action: "operator_progress", summary, phase?, done?, total?}`：操作员通过 `ctx.subagents.sendMessage` 向父会话回报进度（`[vm_operator progress] 3/5 (60%) · audit — …`）；主代理可用 `send_message` 中途纠偏。
+  - 宿主专用 `apk_vm` 动作 `save_artifact {saveTo, content}` 与 `artifact_manifest {dir}`（以及 `operator_progress`）不需要 VM handle 或绑定。
+- `spike/vm-operator-test.mjs`：新增 artifactDir、attachments、checklist、`save_artifact`、`artifact_manifest`、`operator_progress` 与非法输入校验的用例。
+
+### 文档
+
+- `docs/AGENTS.md`、`README.md`、`README.zh-CN.md`：记录新的 `vm_operator` 参数、进度通道与宿主辅助动作。
+- `docs/RELEASE-NOTES-0.18.1.md`。
+
 ## 0.18.0 — 2027-01-01
 
 ### 新增

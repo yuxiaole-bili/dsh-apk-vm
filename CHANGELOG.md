@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.18.1 — 2027-01-02
+
+### Added
+
+- **VM operator delivery contract** — turns the 2027-01-01 VM operator usage feedback
+  (a real 26-minute `ui-visual-audit` delegation) into optional `vm_operator` arguments and
+  host-only helper actions; existing calls keep working unchanged:
+  - `artifactDir` (workspace-relative; default `.apk-vm/operator/<stamp>-<label>` when the
+    session has a workspace): outputs land in the workspace. Screenshots use `screenshot {saveTo}`,
+    reports use host-only `save_artifact {saveTo, content}`, and `artifact_manifest {dir}` writes
+    `manifest.json` with `path / bytes / sha256`; the brief requires report names to match the
+    files exactly.
+  - `attachments` (≤ 20 host paths): text documents are inlined (12k chars each / 30k total),
+    images are copied to `<artifactDir>/attachments/` plus a temp path for `push`, other files
+    are listed with size/sha256.
+  - `checklist` (≤ 30 items): the operator must answer every item in its `CHECKLIST:` section
+    (covered / partially / blocked + evidence) and surface blocked items first (`BLOCKED:`).
+  - `apk_vm {action: "operator_progress", summary, phase?, done?, total?}` — host-only progress
+    checkpoint from the operator to its parent conversation (`ctx.subagents.sendMessage`),
+    rendered as `[vm_operator progress] 3/5 (60%) · audit — …`; the main agent can steer with
+    `send_message`.
+  - Host-only `apk_vm` actions `save_artifact {saveTo, content}` and `artifact_manifest {dir}`
+    (plus `operator_progress`) work without a VM handle or binding.
+- `spike/vm-operator-test.mjs`: new section covering artifactDir, attachments, checklist,
+  `save_artifact`, `artifact_manifest`, `operator_progress` and invalid-input guards.
+
+### Docs
+
+- `docs/AGENTS.md`, `README.md`, `README.zh-CN.md`: document the new `vm_operator` arguments,
+  the operator progress channel and the host-only helpers.
+- `docs/RELEASE-NOTES-0.18.1.md`.
+
 ## 0.18.0 — 2027-01-01
 
 ### Added

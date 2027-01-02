@@ -77,6 +77,12 @@ import {
   normalizeOperatorModelArgs,
   normalizeOperatorPreset,
   normalizeOperatorToolName,
+  normalizeOperatorChecklist,
+  normalizeOperatorAttachments,
+  sanitizeOperatorArtifactDir,
+  defaultOperatorArtifactDir,
+  formatOperatorProgress,
+  OPERATOR_LIMITS,
   resolveOperatorOwnerHeader,
   shortOperatorLabel,
 } from './lib/vm-operator.js';
@@ -112,7 +118,7 @@ const SCRCPY_JAR = path.join(PLUGIN_DIR, 'lib', 'vendor', 'scrcpy-server-v5.0.1.
  */
 const AGENT_GUIDE_PATH = path.join(PLUGIN_DIR, 'docs', 'AGENTS.md');
 // Single source of truth for the tool action enum (schema + early validation).
-const TOOL_ACTIONS = Object.freeze(["info", "shell", "logcat", "getprop", "setprop", "packages", "install", "push", "pull", "reboot", "root", "force_stop", "clear_data", "uninstall", "rotate", "hide_keyboard", "ui_dump", "inspect_ui", "proxy", "install_ca", "network", "record", "perf", "screenshot", "tap", "swipe", "long_press", "key", "text", "apk_info", "find_ui", "assert_text", "tap_text", "clipboard_get", "clipboard_set", "devices", "attach_device", "detach_device", "start", "stop", "list_instances", "create_instance", "rename_instance", "destroy_instance", "owner_status", "claim_vm", "release_vm", "lock_vm", "unlock_vm", "flow_start", "flow_stop", "flow_list", "flow_replay", "storage", "clean_storage", "skill_list", "skill_get", "skill_save", "skill_delete", "skill_start", "skill_stop", "skill_cancel", "skill_run", "skill_codebook", "control_ui", "control_features", "control_codebook", "control_tap", "control_input", "control_long_press", "control_swipe", "control_assert", "control_wait", "control_launch", "webview", "tap_css", "tap_selector", "type_text", "wait_for", "env_snapshot", "env_restore", "adb", "guide"]);
+const TOOL_ACTIONS = Object.freeze(["info", "shell", "logcat", "getprop", "setprop", "packages", "install", "push", "pull", "reboot", "root", "force_stop", "clear_data", "uninstall", "rotate", "hide_keyboard", "ui_dump", "inspect_ui", "proxy", "install_ca", "network", "record", "perf", "screenshot", "tap", "swipe", "long_press", "key", "text", "apk_info", "find_ui", "assert_text", "tap_text", "clipboard_get", "clipboard_set", "devices", "attach_device", "detach_device", "start", "stop", "list_instances", "create_instance", "rename_instance", "destroy_instance", "owner_status", "claim_vm", "release_vm", "lock_vm", "unlock_vm", "flow_start", "flow_stop", "flow_list", "flow_replay", "storage", "clean_storage", "skill_list", "skill_get", "skill_save", "skill_delete", "skill_start", "skill_stop", "skill_cancel", "skill_run", "skill_codebook", "control_ui", "control_features", "control_codebook", "control_tap", "control_input", "control_long_press", "control_swipe", "control_assert", "control_wait", "control_launch", "webview", "tap_css", "tap_selector", "type_text", "wait_for", "env_snapshot", "env_restore", "adb", "save_artifact", "artifact_manifest", "operator_progress", "guide"]);
 
 
 let agentGuideCache;
@@ -2013,6 +2019,142 @@ export function apply(ctx, config = {}) {
     const value = Math.max(0, Math.min(5000, Number(ms) || 0));
     if (value > 0) await new Promise((resolve) => setTimeout(resolve, value));
     return value;
+  }
+
+  const ARTIFACT_IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp']);
+  const ARTIFACT_TEXT_EXT = new Set([
+    '.md', '.markdown', '.txt', '.json', '.log', '.logcat', '.csv', '.tsv', '.xml', '.yml', '.yaml',
+    '.js', '.mjs', '.cjs', '.ts', '.html', '.htm', '.css', '.har', '.svg',
+  ]);
+
+  /** Coarse label for an artifact file, by extension. */
+  function artifactKind(file) {
+    const ext = path.extname(String(file || '')).toLowerCase();
+    if (ARTIFACT_IMAGE_EXT.has(ext)) return 'image';
+    if (ext === '.json' || ext === '.har') return 'json';
+    if (ext === '.mp4' || ext === '.webm') return 'video';
+    if (ext === '.log' || ext === '.logcat') return 'log';
+    if (ARTIFACT_TEXT_EXT.has(ext)) return 'text';
+    return 'file';
+  }
+
+  /**
+   * Recursively list artifact files under dirAbs (posix relative paths, root
+   * manifest.json excluded, symlinks skipped, capped at 2000 entries).
+   */
+  async function listArtifactFiles(dirAbs) {
+    const files = [];
+    const walk = async (current, prefix) => {
+      let entries;
+      try {
+        entries = await fsp.readdir(current, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (files.length >= 2000) return;
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+        if (entry.isSymbolicLink()) continue;
+        const abs = path.join(current, entry.name);
+        if (entry.isDirectory()) {
+          await walk(abs, rel);
+          continue;
+        }
+        if (!entry.isFile()) continue;
+        if (!prefix && entry.name === 'manifest.json') continue;
+        const data = await fsp.readFile(abs);
+        files.push({
+          path: rel,
+          name: entry.name,
+          bytes: data.length,
+          sha256: createHash('sha256').update(data).digest('hex'),
+          kind: artifactKind(entry.name),
+        });
+      }
+    };
+    await walk(dirAbs, '');
+    files.sort((a, b) => a.path.localeCompare(b.path));
+    return files;
+  }
+
+  /** Write manifest.json into dirAbs; returns { manifestPath, manifest, files }. */
+  async function writeArtifactManifest(dirAbs) {
+    let stat;
+    try {
+      stat = await fsp.stat(dirAbs);
+    } catch {
+      throw new Error(`artifact directory not found: ${dirAbs}`);
+    }
+    if (!stat.isDirectory()) throw new Error(`artifact path is not a directory: ${dirAbs}`);
+    const files = await listArtifactFiles(dirAbs);
+    const manifest = {
+      version: 1,
+      generatedAt: new Date().toISOString(),
+      dir: dirAbs,
+      count: files.length,
+      totalBytes: files.reduce((sum, f) => sum + f.bytes, 0),
+      files,
+    };
+    const manifestPath = path.join(dirAbs, 'manifest.json');
+    await fsp.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    return { manifestPath, manifest, files };
+  }
+
+  /**
+   * Resolve, copy and (for text) inline the main agent's reference attachments.
+   * Images go to <artifactDir>/attachments and a host temp path the operator can
+   * push to the guest; text documents are capped and inlined into the prompt.
+   */
+  async function prepareOperatorAttachments(rawPaths, exec, artifactDirAbs, stamp) {
+    const out = [];
+    let textBudget = OPERATOR_LIMITS.attachmentTotalTextChars;
+    const attachDir = artifactDirAbs ? path.join(artifactDirAbs, 'attachments') : '';
+    for (const raw of rawPaths) {
+      const source = resolveOutputLocal(raw, exec, '');
+      let stat;
+      try {
+        stat = await fsp.stat(source);
+      } catch {
+        throw new Error(`attachment not found: ${raw}`);
+      }
+      if (!stat.isFile()) throw new Error(`attachment is not a file: ${raw}`);
+      const name = path.basename(source);
+      const ext = path.extname(name).toLowerCase();
+      const bytes = await fsp.readFile(source);
+      const entry = {
+        name,
+        sourcePath: source,
+        bytes: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+      };
+      if (attachDir) {
+        await fsp.mkdir(attachDir, { recursive: true });
+        await fsp.writeFile(path.join(attachDir, name), bytes);
+      }
+      if (ARTIFACT_IMAGE_EXT.has(ext)) {
+        entry.kind = 'image';
+        const tempDir = path.join(os.tmpdir(), 'apk-vm-operator-refs', stamp);
+        await fsp.mkdir(tempDir, { recursive: true });
+        const tempPath = path.join(tempDir, name);
+        await fsp.writeFile(tempPath, bytes);
+        entry.tempPath = tempPath;
+      } else if (ARTIFACT_TEXT_EXT.has(ext) && bytes.length <= 2_000_000) {
+        entry.kind = 'text';
+        let text = bytes.toString('utf8');
+        const capped = Math.min(OPERATOR_LIMITS.attachmentTextChars, Math.max(0, textBudget));
+        const truncated = text.length > capped;
+        text = text.slice(0, Math.max(0, capped));
+        textBudget -= text.length;
+        entry.text = truncated
+          ? `${text}\n[... truncated: showing ${text.length} of ${bytes.length} bytes; full file copied to attachments/${name} ...]`
+          : text;
+      } else {
+        entry.kind = 'other';
+      }
+      out.push(entry);
+    }
+    return out;
   }
 
   /** Idempotent background start used by prewarm / auto-start / the Start button. */
@@ -6107,6 +6249,7 @@ export function apply(ctx, config = {}) {
       'tap_selector/click/wait_for/insert_text return structured objects (click info: selector, tag, text, x, y, method; results never use bare booleans). ' +
       'webview list lists targetId/title/url; webview eval defaults to 4000 summary chars and writes the full JSON to resultPath when truncated; wait_for also accepts predicate JS or testid for WebView polling; ' +
       'screenshot, pull, logcat and webview eval accept saveTo/dest to write artifacts into the workspace; info.viewport reports the CSS viewport and info.keyboard the soft-keyboard state; hide_keyboard closes the IME. ' +
+      'Host-only helper actions never touch a VM: save_artifact writes text (content) to a workspace path (saveTo); artifact_manifest writes manifest.json (path/bytes/sha256) for a directory (dir); operator_progress lets the VM Operator subagent send a checkpoint to its parent conversation. ' +
       'App-operation Skills use a persisted Control Codebook (stable codes such as LOGIN_BTN or A01) instead of raw coordinates; record once with skill_start + control_* then replay with skill_run to reach a page quickly. ' +
       'VM bindings: each extra VM is bound to exactly one conversation session, while the default VM is shared until a session binds it. The tool binds the calling session automatically. owner_status / claim_vm / release_vm inspect or change the binding, and lock_vm / unlock_vm turn it into a hard lock: while locked, every mutating request from another agent or the panel is rejected with vm-locked and ownerForce cannot steal it; only the lock owner can control it (a local admin can force-unlock from the panel). Conflicts return structured codes: vm-bound (another session holds the VM; pass force=true to take it over), vm-locked (unlock first), vm-expired (the previous binding expired; retry to bind again). Please use the guide action for the full model. ' +
       'Multi-instance: pass `instance` to target an isolated VM; omit it to use the calling Agent\'s ' +
@@ -6229,6 +6372,12 @@ export function apply(ctx, config = {}) {
         tag: { type: 'string', description: 'logcat: only lines from this tag (-s TAG).' },
         keyword: { type: 'string', description: 'logcat: keep only lines containing this substring.' },
         regex: { type: 'string', description: 'logcat: keep only lines matching this JavaScript regular expression.' },
+        content: { type: 'string', description: 'save_artifact: UTF-8 text to write (required; up to 2,000,000 chars).' },
+        dir: { type: 'string', description: 'artifact_manifest: artifact directory to index (writes manifest.json with path/bytes/sha256).' },
+        summary: { type: 'string', description: 'operator_progress: one-line checkpoint summary for the parent conversation (required, <= 400 chars).' },
+        phase: { type: 'string', description: 'operator_progress: short phase label, e.g. "audit" or "verify" (<= 80 chars).' },
+        done: { type: 'integer', description: 'operator_progress: number of completed steps/pages (>= 0).' },
+        total: { type: 'integer', description: 'operator_progress: total steps/pages when known (>= 0).' },
       },
       required: ['action'],
     },
@@ -6304,6 +6453,68 @@ export function apply(ctx, config = {}) {
           // playbook itself must be the summary; result stays small/JSON-safe.
           summary: markdown,
           result: { path: 'docs/AGENTS.md', chars: markdown.length, bytes: Buffer.byteLength(markdown, 'utf8') },
+        };
+      }
+
+      // Host-only helper actions: save artifacts, build a manifest and report
+      // operator progress. They never resolve a VM handle or take a binding.
+      if (action === 'save_artifact' || action === 'artifact_manifest' || action === 'operator_progress') {
+        if (action === 'save_artifact') {
+          const content = typeof args.content === 'string' ? args.content : '';
+          if (!content) throw new Error('save_artifact requires non-empty content');
+          if (content.length > OPERATOR_LIMITS.artifactChars) {
+            throw new Error(`save_artifact content is too large (${content.length} > ${OPERATOR_LIMITS.artifactChars} chars)`);
+          }
+          const saveTo = typeof args.saveTo === 'string' ? args.saveTo.trim() : '';
+          if (!saveTo) throw new Error('save_artifact requires saveTo (a workspace-relative path)');
+          const saved = await saveArtifact(saveTo, exec, `apk-vm-artifact-${Date.now()}.md`, content);
+          return {
+            ok: true,
+            summary: `artifact saved to ${saved.path} (${saved.bytes} bytes, sha256 ${saved.sha256.slice(0, 16)}...)`,
+            result: { savedTo: saved.path, path: saved.path, bytes: saved.bytes, sha256: saved.sha256 },
+          };
+        }
+        if (action === 'artifact_manifest') {
+          const rawDir = typeof args.dir === 'string' ? args.dir.trim() : '';
+          if (!rawDir) throw new Error('artifact_manifest requires dir (an artifact directory)');
+          const dirAbs = resolveOutputLocal(rawDir, exec, '');
+          const written = await writeArtifactManifest(dirAbs);
+          return {
+            ok: true,
+            summary: `manifest written: ${written.manifestPath} (${written.files.length} file(s), ${written.manifest.totalBytes} bytes)`,
+            result: {
+              manifestPath: written.manifestPath,
+              dir: dirAbs,
+              count: written.files.length,
+              totalBytes: written.manifest.totalBytes,
+              files: written.files,
+            },
+          };
+        }
+        // operator_progress: the operator reports a checkpoint to its parent
+        // conversation. The parent sees it as a message and can steer the
+        // running operator with send_message.
+        const pheader = (exec && exec.agent && exec.agent.session && exec.agent.session.header) || {};
+        if (!isOperatorSession(pheader, operatorPreset)) {
+          throw new Error('operator_progress is only available to the APK VM Operator subagent');
+        }
+        const progress = formatOperatorProgress(args || {});
+        const parentId = pheader.parentSession ? String(pheader.parentSession) : '';
+        if (!parentId) throw new Error('operator_progress: operator session has no parent session to report to');
+        const subagents = typeof ctx.get === 'function' ? ctx.get('subagents') : null;
+        if (!subagents || typeof subagents.sendMessage !== 'function') {
+          throw new Error('ESUBAGENT_UNAVAILABLE: this DSH host cannot deliver operator progress');
+        }
+        const messageId = await subagents.sendMessage(
+          exec.agent,
+          parentId,
+          [{ type: 'text', text: progress.text }],
+          { signal: (exec && exec.signal) || new AbortController().signal },
+        );
+        return {
+          ok: true,
+          summary: `progress reported to parent (${progress.done}${progress.total ? `/${progress.total}` : ''}${progress.phase ? ` · ${progress.phase}` : ''})`,
+          result: { ...progress, parentSession: parentId, messageId: messageId === undefined ? null : messageId },
         };
       }
 
@@ -7398,7 +7609,10 @@ export function apply(ctx, config = {}) {
       'operator has no history from this conversation and returns a short report (STATUS / DID / EVIDENCE / NOT_DONE / NEXT). ' +
       'Returns immediately after dispatch; the operator result arrives as a subagent completion notice. For a single quick ' +
       'status check, calling apk_vm directly is cheaper. Optional provider/model/reasoning_effort pick the operator LLM ' +
-      'route (omit to inherit this session).',
+      'route (omit to inherit this session). For long tasks pass artifactDir so screenshots/report land in the workspace ' +
+      '(the operator writes a manifest.json with bytes/sha256), checklist for required must-check items (answered item by ' +
+      'item; blocked items are surfaced at the top), and attachments for reference files/images. The operator can report ' +
+      'progress via apk_vm operator_progress; you may steer the running operator with send_message.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -7412,6 +7626,20 @@ export function apply(ctx, config = {}) {
         provider: { type: 'string', description: 'Optional LLM provider for the operator (must be paired with model).' },
         model: { type: 'string', description: 'Optional LLM model for the operator (must be paired with provider).' },
         reasoning_effort: { type: 'string', description: 'Optional reasoning effort id for the operator (requires provider and model to be set).' },
+        artifactDir: {
+          type: 'string',
+          description: 'Optional workspace-relative directory for the operator\'s outputs (screenshots, report, manifest.json). Defaults to .apk-vm/operator/<stamp>-<label>. The operator must save screenshots/report there and call artifact_manifest; the report references file names relative to this directory.',
+        },
+        checklist: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional must-check items (max 30, each <= 300 chars). The operator must answer every item (covered / partially / blocked + evidence) in its CHECKLIST section and put any blocked item at the top.',
+        },
+        attachments: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional reference files from the host: workspace-relative or absolute paths under the workspace, allowed roots, or the temp dir (max 20). Text documents are inlined (capped); images are copied to <artifactDir>/attachments and a temp path is given so the operator can push them to the guest.',
+        },
       },
       required: ['task'],
     },
@@ -7471,15 +7699,61 @@ export function apply(ctx, config = {}) {
       const modelArgs = normalizeOperatorModelArgs(args || {});
       if (!modelArgs.ok) throw new Error(modelArgs.message);
       const instance = args && typeof args.instance === 'string' ? args.instance.trim() : '';
-      const promptText = buildOperatorPrompt(task, instance);
       const owner = toolOwnerContext({}, exec);
       const ownerKey = (owner && owner.key) || SHARED_OWNER_ID;
+      const label = shortOperatorLabel(task, `${operatorToolName} task`);
+      const workspaceDir = workspaceDirFor(exec);
+      const rawArtifactDir = args && typeof args.artifactDir === 'string' ? args.artifactDir.trim() : '';
+      const checklist = normalizeOperatorChecklist(args && args.checklist);
+      const attachmentPaths = normalizeOperatorAttachments(args && args.attachments);
+      let artifactDirRel = '';
+      let artifactDirAbs = '';
+      if (rawArtifactDir) {
+        const cleaned = sanitizeOperatorArtifactDir(rawArtifactDir);
+        if (!cleaned) {
+          throw new Error(
+            `${operatorToolName}: artifactDir must be a workspace-relative path (no absolute path, drive prefix, "~" or "..")`,
+          );
+        }
+        artifactDirAbs = resolveOutputLocal(cleaned, exec, '');
+        const wsAbs = workspaceDir ? path.resolve(workspaceDir) : '';
+        artifactDirRel =
+          wsAbs && artifactDirAbs === wsAbs
+            ? '.'
+            : wsAbs && artifactDirAbs.startsWith(wsAbs + path.sep)
+              ? path.relative(wsAbs, artifactDirAbs).replace(/\\/g, '/')
+              : cleaned;
+      } else if (workspaceDir && existsSync(workspaceDir)) {
+        artifactDirRel = defaultOperatorArtifactDir(label);
+        artifactDirAbs = path.resolve(workspaceDir, artifactDirRel);
+      }
+      if (artifactDirAbs) await fsp.mkdir(artifactDirAbs, { recursive: true });
+      const stamp = Date.now().toString(36);
+      let attachments = [];
+      if (attachmentPaths.length) {
+        if (!artifactDirAbs) {
+          artifactDirRel = defaultOperatorArtifactDir(label);
+          artifactDirAbs = path.join(os.tmpdir(), 'apk-vm-operator', artifactDirRel.replace(/^\.apk-vm\/operator\//, ''));
+          artifactDirRel = artifactDirAbs;
+          await fsp.mkdir(artifactDirAbs, { recursive: true });
+        }
+        try {
+          attachments = await prepareOperatorAttachments(attachmentPaths, exec, artifactDirAbs, stamp);
+        } catch (error) {
+          throw new Error(`${operatorToolName}: ${(error && error.message) || error}`);
+        }
+      }
+      const promptText = buildOperatorPrompt(task, instance, {
+        artifactDir: artifactDirRel,
+        artifactDirAbs,
+        attachments,
+        checklist,
+      });
       const slot = operatorSlots.reserve(ownerKey);
       if (!slot.ok) {
         const active = (slot.active || []).map((item) => item.name || item.childId || 'operator').join(', ');
         throw new Error(`EOPERATOR_BUSY: ${operatorToolName} is already running for this session (${active || 'active operator'}); wait for it to finish, or raise operatorMaxConcurrent (current ${operatorMaxConcurrent})`);
       }
-      const label = shortOperatorLabel(task, `${operatorToolName} task`);
       let activation;
       try {
         activation = await subagents.startActivation({
@@ -7517,7 +7791,11 @@ export function apply(ctx, config = {}) {
       }
       return {
         ok: true,
-        summary: `APK VM Operator dispatched (${name || 'operator'})`,
+        summary:
+          `APK VM Operator dispatched (${name || 'operator'})` +
+          (artifactDirRel ? `; artifacts -> ${artifactDirRel}` : '') +
+          (checklist.length ? `; checklist ${checklist.length} item(s)` : '') +
+          (attachments.length ? `; ${attachments.length} attachment(s)` : ''),
         result: {
           kind: 'activation',
           name,
@@ -7525,6 +7803,19 @@ export function apply(ctx, config = {}) {
           preset: operatorPreset,
           provider: OPERATOR_PROVIDER,
           label,
+          ...(artifactDirRel ? { artifactDir: artifactDirRel, artifactDirAbs } : {}),
+          ...(checklist.length ? { checklist } : {}),
+          ...(attachments.length
+            ? {
+                attachments: attachments.map((a) => ({
+                  name: a.name,
+                  kind: a.kind,
+                  bytes: a.bytes,
+                  sha256: a.sha256,
+                  ...(a.tempPath ? { tempPath: a.tempPath } : {}),
+                })),
+              }
+            : {}),
           ...(modelArgs.agentOptions ? { agentOptions: modelArgs.agentOptions } : {}),
         },
       };

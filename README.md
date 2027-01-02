@@ -47,7 +47,7 @@ same-origin, loopback-only debug HTTP API and an `apk_vm` Agent tool.
 > 当前 **Windows x64 与 Linux x86_64（headless）为端到端已验证平台**；macOS 仅做探测/CI
 > 覆盖，详见 `docs/LINUX-E2E.md`。
 
-**Status:** `0.18.0` · Apache-2.0 · no npm runtime dependencies · no build step.
+**Status:** `0.18.1` · Apache-2.0 · no npm runtime dependencies · no build step.
 
 This is an open-source DSH plugin published on npm as **`dsh-apk-vm`**. Repository:
 [github.com/yuxiaole-bili/dsh-apk-vm](https://github.com/yuxiaole-bili/dsh-apk-vm).
@@ -1283,6 +1283,31 @@ screenshots, UI dumps and retries.
 - **Fallback:** direct `apk_vm` calls remain available; the operator is an optional optimization,
   not the only way to drive a VM. Design and open questions live in
   [docs/DESIGN-vm-operator-subagent.md](docs/DESIGN-vm-operator-subagent.md).
+
+#### Delivery contract for long delegations (0.18.1)
+
+The 2027-01-01 VM operator usage feedback asked for three things; 0.18.1 adds them as optional
+`vm_operator` arguments (existing calls keep working unchanged):
+
+- **Artifacts land in the workspace.** `artifactDir` (workspace-relative; default
+  `.apk-vm/operator/<stamp>-<label>` when the session has a workspace) is created before the
+  operator starts and described in its brief. Screenshots use `screenshot {saveTo}`, reports use
+  the host-only `save_artifact {saveTo, content}` action, and `artifact_manifest {dir}` writes
+  `manifest.json` with `path / bytes / sha256` for every file. The result carries
+  `artifactDir`; the operator's report references files by their exact names relative to it.
+- **Progress + steering.** `apk_vm {action: "operator_progress", summary, phase?, done?, total?}`
+  (host-only; operator sessions only) sends a `[vm_operator progress] 3/5 (60%) · audit — …`
+  message to the parent conversation through `ctx.subagents.sendMessage`. The parent can steer
+  the running operator with the normal `send_message` tool.
+- **Reference attachments and a must-check list.** `attachments` (workspace / roots / temp
+  paths, ≤ 20) are resolved on the host: text documents are inlined into the brief (capped at
+  12k chars each / 30k total), images are copied to `<artifactDir>/attachments/` and a temp
+  path is given so the operator can `push` them to the guest; `checklist` (≤ 30 items) makes
+  the operator answer every item in its `CHECKLIST:` section and put any blocked item at the
+  top (`BLOCKED: …`).
+- **Host-only helpers:** `save_artifact`, `artifact_manifest` and `operator_progress` are
+  available from `apk_vm` without a VM handle, a binding or readiness (they never touch the
+  device).
 
 ### Panel UI
 

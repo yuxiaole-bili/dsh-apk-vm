@@ -243,6 +243,15 @@ curl -X POST http://127.0.0.1:53982/apk-vm/vm \
 - **要求**：`vm_operator` 依赖 DSH 子代理运行时（`ctx.subagents` 的 `spawn` provider）与 agent preset，需要 DSH **0.4.0-rc.1+**；旧版会返回清晰错误，`apk_vm` 直连照常可用。
 - **回退**：直连 `apk_vm` 仍然可用；操作员是可选的省上下文优化，不是唯一入口。设计与开放问题见 [docs/DESIGN-vm-operator-subagent.md](docs/DESIGN-vm-operator-subagent.md)。
 
+### 0.18.1 委派交付协议（长任务）
+
+按 2027-01-01 的 VM 操作员使用反馈，给 `vm_operator` 增加了可选参数（已有调用不变）：
+
+- **产物直达工作区**：`artifactDir`（工作区相对路径；会话有工作区时默认 `.apk-vm/operator/<stamp>-<label>`）会在委派前创建并写进操作员 brief。截图用 `screenshot {saveTo}`，文本报告用宿主专用 `save_artifact {saveTo, content}`，结束前 `artifact_manifest {dir}` 生成 `manifest.json`（每文件 `path / bytes / sha256`）。返回结果带 `artifactDir`，报告里的文件名必须与落盘文件完全一致。
+- **阶段进度与纠偏**：`apk_vm {action: "operator_progress", summary, phase?, done?, total?}`（宿主专用，仅操作员会话）通过 `ctx.subagents.sendMessage` 给父会话发 `[vm_operator progress] 3/5 (60%) · audit — …`；主代理可用内置 `send_message` 给正在运行的操作员纠偏。
+- **参考附件与必测清单**：`attachments`（工作区/允许根目录/temp 路径，≤20）：文本文档内联进 brief（单文件 12k、总 30k 字符上限），图片复制到 `<artifactDir>/attachments/` 并给出 temp 路径供 `push`；`checklist`（≤30 项）要求操作员在 `CHECKLIST:` 段逐项回答（covered / partially / blocked + 证据），blocked 项置顶 `BLOCKED:`。
+- **宿主专用动作**：`save_artifact`、`artifact_manifest`、`operator_progress` 不解析 VM handle、不占绑定，VM 未就绪也可用。
+
 ### 0.18.0 反馈优化：结果对象、证据文件与 DOM 等待
 
 按 2027-01-01 YuAgent 使用反馈修正了界面细节，并补齐了验证时的常用接口：
